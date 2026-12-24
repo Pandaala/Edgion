@@ -95,14 +95,7 @@ pub struct WebhookVar {
 }
 
 fn invalid_webhook_ref(webhook_ref: &str) -> Option<String> {
-    let ref_parts: Vec<&str> = webhook_ref.split('/').collect();
-    if ref_parts.len() != 2
-        || ref_parts[0].is_empty()
-        || ref_parts[1].is_empty()
-        || !ref_parts
-            .iter()
-            .all(|p| p.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_'))
-    {
+    if !crate::refs::link_sys_grants::valid_key(webhook_ref) {
         Some(format!(
             "Invalid webhookRef '{}': must be 'namespace/name' (alphanumeric, '-', '_' only)",
             webhook_ref

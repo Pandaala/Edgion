@@ -12,7 +12,12 @@ knowledge_type: regression-guards
 not whether the service has enough runtime material to remain active. It is `True` only when all
 credential references resolve successfully.
 
-When at least one credential resolves and another is missing, denied by ReferenceGrant, or invalid:
+The pool-wide Redis reference is checked separately. A denied cross-namespace
+LinkSys withdraws the entire pool, so `ResolvedRefs=False/RefNotPermitted` and
+`PartiallyInvalid=False` apply even with usable credential Secrets. See the
+[LinkSys guard](../../link-sys/regression-guards/consumer-reference-grants.md).
+
+When the pool-wide reference is permitted, at least one credential resolves and another is missing, denied by ReferenceGrant, or invalid:
 
 - `ResolvedRefs=False` uses the shared deterministic reason priority;
 - `PartiallyInvalid=True/InvalidCredentials` lists bounded aliases and fixed error reasons;

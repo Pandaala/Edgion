@@ -154,14 +154,7 @@ impl ConnectionRateLimitConfig {
         let Some(r) = &self.redis_ref else {
             return Some("redisRef is required when a Redis-backed dimension is enabled".to_string());
         };
-        let parts: Vec<&str> = r.split('/').collect();
-        let ok = parts.len() == 2
-            && !parts[0].is_empty()
-            && !parts[1].is_empty()
-            && parts
-                .iter()
-                .all(|p| p.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_'));
-        if ok {
+        if crate::refs::link_sys_grants::valid_key(r) {
             None
         } else {
             Some(format!(

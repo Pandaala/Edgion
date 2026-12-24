@@ -1,9 +1,10 @@
 //! Actual EdgionBackend fields; existing schema validation owns target grammar.
-use super::owned::FieldSlot;
-use super::{BoundFieldReference, ObjectIdentity, ReferenceError, ResourceScope};
+use super::link_sys_grants::LinkSysGrants;
+use super::owned::{FieldSlot, OwnerSnapshot};
+use super::{BoundFieldReference, ReferenceError};
 use crate::EdgionBackend;
 
-/// A borrowed actual credential-pool owner, without a provider cache or Grant.
+/// A borrowed actual credential-pool owner, without a provider cache.
 ///
 /// ```compile_fail
 /// use edgion_resources::EdgionBackend;
@@ -48,11 +49,11 @@ impl<'a> BackendCredentialPoolField<'a> {
         let Some(reference) = self.owner.spec.ai.credential_pool.redis_ref.as_deref() else {
             return Ok(None);
         };
-        ObjectIdentity::checked(
-            "edgion.io",
-            "EdgionBackend",
-            ResourceScope::Namespaced(self.owner.metadata.namespace.as_deref().unwrap_or("default")),
-            self.owner.metadata.name.as_deref().unwrap_or_default(),
+        LinkSysGrants::check(
+            self.owner.spec.link_sys_grants.as_deref(),
+            &OwnerSnapshot::namespaced("edgion.io", "EdgionBackend", &self.owner.metadata),
+            None,
+            reference,
         )?;
         Ok(Some(reference))
     }

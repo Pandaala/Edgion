@@ -1,5 +1,7 @@
 //! Actual Stream plugin fields; source checking does not redefine target grammar.
-use super::{ObjectIdentity, ReferenceError, ResourceScope};
+use super::link_sys_grants::LinkSysGrants;
+use super::owned::OwnerSnapshot;
+use super::ReferenceError;
 use crate::resources::edgion_stream_plugins::{ConnectionRateLimitConfig, EdgionStreamPlugin};
 use crate::EdgionStreamPlugins;
 
@@ -47,15 +49,26 @@ impl<'a> StreamConnectionRateLimitField<'a> {
         })
     }
 
-    /// Check only an active external field's source; schema validation owns the target.
+    pub(super) fn active_redis(&self) -> Option<&'a str> {
+        self.config
+            .redis_ref
+            .as_deref()
+            .filter(|_| self.enabled && self.config.needs_redis())
+    }
+
+    /// The schema still owns missing keys and inactive local-only dimensions.
     pub fn configuration(self) -> Result<&'a ConnectionRateLimitConfig, ReferenceError> {
         if self.enabled && self.config.needs_redis() {
-            ObjectIdentity::checked(
-                "edgion.io",
-                "EdgionStreamPlugins",
-                ResourceScope::Namespaced(self.owner.metadata.namespace.as_deref().unwrap_or("default")),
-                self.owner.metadata.name.as_deref().unwrap_or_default(),
-            )?;
+            let owner = OwnerSnapshot::namespaced("edgion.io", "EdgionStreamPlugins", &self.owner.metadata);
+            match self.config.redis_ref.as_deref() {
+                Some(key) if super::link_sys_grants::valid_key(key) => {
+                    LinkSysGrants::check(self.owner.spec.link_sys_grants.as_deref(), &owner, None, key)?;
+                }
+                // Missing and malformed keys still produce the schema's configuration error.
+                _ => {
+                    owner.source()?;
+                }
+            }
         }
         Ok(self.config)
     }

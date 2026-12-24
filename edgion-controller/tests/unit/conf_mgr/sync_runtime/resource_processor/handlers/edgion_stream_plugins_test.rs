@@ -522,6 +522,7 @@ fn update_status_sets_unknown_config_fields_condition_with_exact_paths() {
 
     let spec = EdgionStreamPluginsSpec {
         current_status: None,
+        link_sys_grants: None,
         plugins: None,
         tls_route_plugins: None,
         unknown_fields: vec!["plugins[0].config.denys".to_string()],

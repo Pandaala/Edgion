@@ -525,6 +525,7 @@ fn seed_existing_status_preserves_all_unknown_field_sidecars() {
     let mut stream_plugins = EdgionStreamPlugins::new(
         "stream-plugins",
         EdgionStreamPluginsSpec {
+            link_sys_grants: None,
             current_status: None,
             plugins: None,
             tls_route_plugins: None,

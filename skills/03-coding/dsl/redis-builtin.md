@@ -120,8 +120,12 @@ Both request and async upstream-response resource compilation now borrow actual 
 configuration through the existing prepared plugin topology before cache reuse
 or alias-map construction. Intrinsically invalid source identity is
 non-retainable; ordinary invalid scripts under a valid owner retain the existing
-key-scoped policy. Alias and authored namespace grammar are unchanged, and
-per-call typed Redis lookup remains live.
+key-scoped policy for local references. `linkSysRefs[].namespace` must be one
+nonempty component of Unicode alphanumeric characters, hyphens or underscores.
+The alias `linkSysRefs[].name` still matches `[a-z0-9_-]+`. See the
+[cross-namespace grant rules](../../01-architecture/05-resources/11-reference-grant.md#fixed-linksys-consumers)
+and [runtime retention rules](../../04-review/plugin-runtime/intentional-design/edgionplugins-key-scoped-last-known-good.md#fixed-linksys-source-identity-boundary).
+Per-call typed Redis lookup remains live.
 
 ## Nontruncating GET
 

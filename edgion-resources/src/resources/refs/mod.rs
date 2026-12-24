@@ -19,6 +19,7 @@ pub(super) mod grants;
 mod identity;
 pub mod ip_list_fields;
 pub mod link_sys_fields;
+pub mod link_sys_grants;
 pub mod outbound_tls;
 mod owned;
 mod parent_identity;

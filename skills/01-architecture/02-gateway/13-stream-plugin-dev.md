@@ -577,6 +577,7 @@ through `refs::stream_plugin_fields` before entry-cache reuse. Source identity
 is checked only when `needs_redis()` is true, after disabled/Block/Bypass policy
 handling. An invalid active source denies even with onRedisFailure Allow;
 local-only unused redisRef values retain their existing behavior. The canonical
-config validator owns the Unicode-alphanumeric/-/_ target grammar. No Grant or
-second IP/LinkSys prepared catalogue is introduced, and runtime Redis lookups
+config validator owns the Unicode-alphanumeric/-/_ target grammar. An active
+foreign target requires [LinkSys authorization](../05-resources/11-reference-grant.md#fixed-linksys-consumers).
+Runtime Redis lookups
 remain live. Standalone low-level config constructors are not owner-bound APIs.

@@ -106,6 +106,13 @@ if ! grep -Fq $'cluster\tEdgionGatewayConfig\tEdgionGatewayConfig.edgion.io\texa
   exit 1
 fi
 
+# A real fixture in the built-in namespace makes clean preparation impossible.
+fixture_inventory="$("${K8S_SCRIPT_DIR}/common/write_cleanup_inventory.sh" "${K8S_SCRIPT_DIR}/../conf")"
+if grep -Fxq $'namespace\tNamespace\tNamespace\tdefault' <<< "${fixture_inventory}"; then
+  echo "Kubernetes fixtures cannot claim the default namespace" >&2
+  exit 1
+fi
+
 help_output="$("${K8S_SCRIPT_DIR}/cleanup.sh" --help)"
 if grep -Fq -- '--with-crds' <<< "${help_output}" \
   || grep -Fq -- '--with-images' <<< "${help_output}" \

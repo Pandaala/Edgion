@@ -20,6 +20,9 @@
 
 `LinkSys` 是命名空间作用域的资源，短名称为 `lsys`。`kubectl get linksys` 可一览 `Accepted` 和 `ResolvedRefs` 状态条件。
 
+跨命名空间使用 Redis 或 Webhook 连接器时，请先[为引用它的资源授权](./reference-grant.md#跨命名空间共享-linksys)。
+连接器读取 Secret 的权限需要单独配置。
+
 ### 不支持的连接器类型
 
 CRD 的 `spec.type` 接受开放字符串，新增受支持的连接器名称不需要重新安装类型白名单。

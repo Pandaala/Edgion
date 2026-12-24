@@ -321,14 +321,13 @@ impl DslConfig {
     pub fn validate(&self) -> Result<(), String> {
         let mut seen = std::collections::HashSet::new();
         for r in &self.linksys_refs {
+            if !crate::refs::link_sys_grants::valid_component(&r.namespace) {
+                return Err("linkSysRefs: invalid namespace".to_string());
+            }
             if r.name.is_empty() {
                 return Err("linkSysRefs: name must not be empty".to_string());
             }
-            if !r
-                .name
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
-            {
+            if !crate::refs::link_sys_grants::valid_dsl_alias(&r.name) {
                 return Err(format!("linkSysRefs: invalid name '{}' (allowed: a-z 0-9 - _)", r.name));
             }
             if !seen.insert(r.name.as_str()) {

@@ -199,6 +199,13 @@ in-flight captured scopes and independent-kind publication boundaries remain.
 An enabled HTTP fixed-LinkSys entry with intrinsically invalid or missing actual
 source identity cannot reuse an entry bundle or retain a previous DSL runtime.
 The check covers request DSL and async upstream-response DSL before cache lookup.
-Valid-owner program errors retain the established key-scoped policy; disabled
-and policy-masked entries remain inert. This is an owner-boundary guard, not an
+If either generation carries cross-namespace LinkSys decisions, replace the
+runtime on invalid updates. Removing a reference can remove its recovery edge,
+so reusing that generation could outlive permission. See the
+[consumer Grant guard](../../link-sys/regression-guards/consumer-reference-grants.md).
+Other valid-owner program errors retain the established key-scoped policy.
+This includes invalid local DSL aliases in either stage. Checking their syntax
+as an authorization failure would discard the executable and mask the shared
+DSL diagnostic. See `fixed_link_sys_local_dsl_alias_errors_keep_diagnostics_and_previous_runtime`.
+Disabled and policy-masked entries remain inert. This is an owner-boundary guard, not an
 immediate revocation rule for captured in-flight views or provider failures.

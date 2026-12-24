@@ -70,6 +70,7 @@ fn service_with_credentials(credentials: Vec<AiCredential>) -> EdgionBackend {
         },
         spec: EdgionBackendSpec {
             current_status: None,
+            link_sys_grants: None,
             ai: AiBackendSpec {
                 provider: AiProvider::OpenAI,
                 endpoint: None,
@@ -178,6 +179,39 @@ async fn partially_resolved_pool_embeds_good_credentials_and_reports_partial_inv
     assert!(!partially_invalid.message.contains("private-value"));
     assert_eq!(ctx.secret_ref_manager().get_refs("tenant-a/primary-key").len(), 1);
     assert_eq!(ctx.secret_ref_manager().get_refs("tenant-a/missing-key").len(), 1);
+}
+
+#[tokio::test]
+async fn denied_link_sys_blocks_partial_pool_until_local_replacement() {
+    let (key, material) = secret("tenant-a", "provider-key", Some("Opaque"), Some(b"private-value"));
+    let (ctx, runtime) = context(HashMap::from([(key, material)]));
+    let mut input = service_with_credentials(vec![
+        credential("primary", "provider-key", None),
+        credential("standby", "missing", None),
+    ]);
+    let pool = &mut input.spec.ai.credential_pool;
+    pool.redis_ref = Some("shared/cache".into());
+    pool.credentials[0].limits = Some(edgion_resources::resources::edgion_backend::AiCredentialLimits {
+        requests_per_minute: Some(10),
+        tokens_per_minute: None,
+    });
+    let mut parsed = parse(&EdgionBackendHandler, input, &ctx).await;
+    assert_eq!(
+        condition(&parsed, condition_types::RESOLVED_REFS).reason,
+        "RefNotPermitted"
+    );
+    assert_eq!(condition(&parsed, condition_types::PARTIALLY_INVALID).status, "False");
+    assert_eq!(runtime.cross_ns_ref_mgr.get_refs("shared").len(), 1);
+
+    parsed.spec.ai.credential_pool.redis_ref = Some("tenant-a/cache".into());
+    let repaired = parse(&EdgionBackendHandler, parsed, &ctx).await;
+    assert!(runtime.cross_ns_ref_mgr.get_refs("shared").is_empty());
+    assert!(runtime.cross_ns_ref_mgr.get_refs("tenant-a").is_empty());
+    assert_eq!(
+        condition(&repaired, condition_types::RESOLVED_REFS).reason,
+        "SecretNotFound"
+    );
+    assert_eq!(condition(&repaired, condition_types::PARTIALLY_INVALID).status, "True");
 }
 
 #[tokio::test]

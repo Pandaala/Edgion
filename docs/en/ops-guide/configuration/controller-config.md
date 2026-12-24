@@ -125,7 +125,7 @@ conf_center:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `enable_reference_grant_validation` | `Boolean` | `true` | Enforce ReferenceGrant validation for cross-namespace references. When disabled, cross-namespace references are unrestricted |
+| `enable_reference_grant_validation` | `Boolean` | `true` | Controls general cross-namespace validation. Some fields always require a grant, including [cross-namespace Redis and Webhook LinkSys references](../infrastructure/reference-grant.md#share-a-linksys-across-namespaces). |
 
 ### [conf_sync]
 

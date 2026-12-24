@@ -1,0 +1,11 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: ReferenceGrant
+metadata:
+  name: allow-shared-redis
+  namespace: edgion-default
+spec:
+  from:
+    - {group: edgion.io, kind: EdgionPlugins, namespace: edgion-test}
+    - {group: edgion.io, kind: EdgionStreamPlugins, namespace: edgion-test}
+  to:
+    - {group: edgion.io, kind: LinkSys, name: redis-test}

@@ -817,8 +817,9 @@ PreparedPluginReferences. Exact LinkSys fields join the existing stage/entry
 topology; one cold binding serves both stages. Check actual source identity
 before entry-cache reuse and constructor selection. Graphql retains its original
 configuration provenance before delegating to RateLimitRedis. Existing field
-validators keep their distinct lexical grammars; this adds no Grant or DNS-label
-restriction on legacy LinkSys target strings. Low-level config constructors are
+validators retain their Redis and Webhook grammars. Check every foreign target
+against the [LinkSys consumer authorization](../05-resources/11-reference-grant.md#fixed-linksys-consumers)
+before lending the configuration. Low-level config constructors are
 not independently actual-owner APIs. Disabled/policy-masked entries remain inert;
 no-reference DSL/AiProxy remain inline. Runtime lookups still use current typed
 providers, with no new request-path parsing or client snapshots.

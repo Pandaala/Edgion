@@ -648,7 +648,7 @@ fn graphql_entry(
 ) -> RequestFilterEntry {
     let config = serde_json::from_value(serde_json::json!({
         "schema":"type Query { name: String }",
-        "redisRef":"unit/redis",
+        "redisRef":"default/redis",
         "policies":[{"rate":100,"interval":"1s"}]
     }))
     .unwrap();

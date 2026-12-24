@@ -143,6 +143,41 @@ spec:
 `ResolvedRefs=False/InvalidProxyProtocolRef`。两种情况下 `Programmed` 均为 false。Controller 仍会同步显式的
 `Invalid` 状态。Gateway 在启动时跳过受影响的监听器，运行中撤销授权则会让这些监听器拒绝新连接。
 
+## 跨命名空间共享 LinkSys
+
+假设 `apps` 中的限流插件配置了 `redisRef: shared/quota`。请在连接器所在的 `shared`
+命名空间创建以下授权。它允许 `apps` 中所有 `EdgionPlugins` 使用这一个连接器。
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: ReferenceGrant
+metadata:
+  name: allow-apps-quota
+  namespace: shared
+spec:
+  from:
+    - group: edgion.io
+      kind: EdgionPlugins
+      namespace: apps
+  to:
+    - group: edgion.io
+      kind: LinkSys
+      name: quota
+```
+
+按实际持有引用的资源填写 `from.kind`。同命名空间引用无需授权。
+
+| 来源资源 | 适用字段 |
+|---|---|
+| `EdgionPlugins` | RateLimitRedis 和 GraphqlRateLimit 的 `redisRef`、WebhookKeyGet 的 `vars[].webhookRef`、DSL 的 `linkSysRefs[]`、AiProxy 的 `tokenQuota.redisRef` |
+| `EdgionStreamPlugins` | ConnectionRateLimit 启用 Redis 时的 `redisRef` |
+| `EdgionBackend` | `spec.ai.credentialPool.redisRef` |
+
+升级前请给已有的跨命名空间引用补齐授权。即使关闭 Controller 的通用引用校验开关，
+这些字段仍需授权。缺少授权时，来源资源会报告 `ResolvedRefs=False` 和 `RefNotPermitted`。
+撤销授权并同步后，Gateway 会拒绝使用相关插件的请求或连接，受影响的 AI 后端会停用。
+`onRedisFailure: Allow` 只处理运行时故障。恢复授权后无需重启或重新提交来源资源。
+
 ## 字段参考
 
 | 字段 | 类型 | 说明 |

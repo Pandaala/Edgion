@@ -97,6 +97,26 @@ for grant-change revalidation. See the
 | ReferenceGrant → EdgionPlugins | EdgionPlugins | CrossNsRefManager + event dispatch | On change, requeue EdgionPlugins with cross-namespace EdgionConfigData refs (`allowRefs`/`denyRefs`, `clusterRegionRef`, selectors, and RequestAccessPolicy IP/URL data refs). Optional RequestAccessPolicy IP/URL denials are `PartiallyInvalid` and omit only that data source. Grant shape: `from {group: edgion.io, kind: EdgionPlugins}`, `to {group: edgion.io, kind: EdgionConfigData}`. |
 | ReferenceGrant → EdgionStreamPlugins | EdgionStreamPlugins | CrossNsRefManager + event dispatch | On change, requeue EdgionStreamPlugins with cross-namespace EdgionConfigData refs (`allowRefs`/`denyRefs`, `activeProfileRef`). Grant shape: `from {group: edgion.io, kind: EdgionStreamPlugins}`, `to {group: edgion.io, kind: EdgionConfigData}`. |
 
+## Fixed LinkSys consumers
+
+The actual consumer kind in group `edgion.io` is the Grant source. The target is
+`edgion.io/LinkSys` in the connector namespace. Local references are implicit.
+Cross-namespace permission is mandatory even with general Grant validation off.
+This covers HTTP Redis and GraphQL limiters, WebhookKeyGet variables, request
+and async response DSL aliases, AiProxy token quotas, distributed stream
+limits and EdgionBackend credential pool quotas. A DSL namespace must be one
+nonempty alphanumeric, hyphen or underscore component.
+
+`refs::link_sys_grants` walks enabled fields and deduplicates targets per owner.
+On every parse, `handlers::link_sys_refs` replaces imported decisions, registers
+the target namespace before querying and projects denials into `ResolvedRefs`.
+Grant changes requeue consumers through the existing CrossNsRefManager.
+The internal `spec.linkSysGrants` travels over trusted conf_sync. The Gateway
+checks the owner revision and target before runtime construction or cache reuse.
+Missing authority fails closed. Provider availability still uses live LinkSys
+lookups and requires no provider-change requeue. See the
+[regression guard](../../04-review/link-sys/regression-guards/consumer-reference-grants.md).
+
 ## EdgionConfigData `spec.visibility` interaction
 
 `ReferenceGrant` enforcement for EdgionConfigData refs is complemented by the target's

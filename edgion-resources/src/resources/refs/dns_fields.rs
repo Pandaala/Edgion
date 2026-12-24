@@ -81,7 +81,7 @@ impl<'a> DnsResolverOwner<'a> {
         ObjectIdentity::checked(group, kind, scope, self.name().unwrap_or_default())?;
         let source = ReferenceSource::checked(group, kind, scope)?;
         Ok(DnsLinkSysKey::parse(value)
-            .map(|key| GrantQuery::new(source, ObjectIdentity::parsed_dns_linksys(key.namespace, key.name))))
+            .map(|key| GrantQuery::new(source, ObjectIdentity::parsed_link_sys(key.namespace, key.name))))
     }
 }
 

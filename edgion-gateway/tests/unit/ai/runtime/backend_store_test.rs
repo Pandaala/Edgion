@@ -19,6 +19,7 @@ fn resource(name: &str, endpoint: &str, credential: Option<&[u8]>) -> Arc<Edgion
     });
     let spec = EdgionBackendSpec {
         current_status: None,
+        link_sys_grants: None,
         ai: AiBackendSpec {
             provider: AiProvider::OpenAICompatible,
             endpoint: Some(endpoint.to_string()),
@@ -653,7 +654,7 @@ fn unresolved_binding_changes_backend_generation_without_replacing_usable_limite
 
 fn limited_owner() -> EdgionBackend {
     let mut owner = (*resource("provider", "https://provider.example.com", Some(b"usable-key"))).clone();
-    owner.spec.ai.credential_pool.redis_ref = Some("r6i/unregistered".into());
+    owner.spec.ai.credential_pool.redis_ref = Some("default/unregistered".into());
     owner.spec.ai.credential_pool.on_redis_failure = OnRedisFailure::Allow;
     owner.spec.ai.credential_pool.credentials[0].limits = Some(AiCredentialLimits {
         requests_per_minute: Some(100),
@@ -663,12 +664,31 @@ fn limited_owner() -> EdgionBackend {
 }
 
 #[test]
+fn backend_redis_grant_revocation_withdraws_pool_even_with_allow_on_failure() {
+    use edgion_resources::refs::link_sys_grants::LinkSysConsumer;
+    let store = AiBackendStore::new();
+    let key = "default/provider";
+    let mut owner = limited_owner();
+    owner.spec.ai.credential_pool.redis_ref = Some("shared/quota".into());
+    assert!(try_compile_edgion_backend(key, &owner).is_err());
+    for permitted in [true, false, true] {
+        owner.bind_link_sys_grants(|_| permitted);
+        store.partial_update(
+            HashMap::new(),
+            HashMap::from([(key.to_string(), Arc::new(owner.clone()))]),
+            HashSet::new(),
+        );
+        assert_eq!(store.get_by_key(key).is_some(), permitted);
+    }
+}
+
+#[test]
 fn backend_redis_actual_owner_gate_precedes_uid_and_preserves_schema_error_order() {
     let mut owner = limited_owner();
     for uid in [None, Some("present-uid")] {
         owner.metadata.uid = uid.map(str::to_owned);
         let valid = try_compile_edgion_backend("default/provider", &owner).unwrap();
-        assert_eq!(valid.credential_pool.redis_ref.as_deref(), Some("r6i/unregistered"));
+        assert_eq!(valid.credential_pool.redis_ref.as_deref(), Some("default/unregistered"));
         assert_eq!(valid.credential_pool.on_redis_failure, OnRedisFailure::Allow);
         let mut native = owner.clone();
         native.metadata.namespace = None;
@@ -779,7 +799,10 @@ fn backend_redis_valid_pool_keeps_equivalent_arcs_partial_good_and_limiter_state
         &updated.credential_pool.limiter_core
     ));
     assert_eq!(first.uid, updated.uid);
-    assert_eq!(updated.credential_pool.redis_ref.as_deref(), Some("r6i/unregistered"));
+    assert_eq!(
+        updated.credential_pool.redis_ref.as_deref(),
+        Some("default/unregistered")
+    );
 }
 
 #[test]
@@ -793,7 +816,10 @@ fn backend_redis_source_tracks_configured_limits_before_partial_pool_filtering()
     let compiled = try_compile_edgion_backend("default/provider", &owner).unwrap();
     assert_eq!(compiled.credential_pool.credentials.len(), 1);
     assert!(compiled.credential_pool.credentials[0].limits.is_none());
-    assert_eq!(compiled.credential_pool.redis_ref.as_deref(), Some("r6i/unregistered"));
+    assert_eq!(
+        compiled.credential_pool.redis_ref.as_deref(),
+        Some("default/unregistered")
+    );
     owner.metadata.name = None;
     assert_eq!(
         try_compile_edgion_backend("default/provider", &owner).unwrap_err(),

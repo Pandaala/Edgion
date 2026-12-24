@@ -56,6 +56,7 @@ fn stream_plugins_with_findings(ns: &str, name: &str, paths: Vec<String>) -> Arc
     let mut esp = EdgionStreamPlugins::new(
         name,
         EdgionStreamPluginsSpec {
+            link_sys_grants: None,
             current_status: None,
             plugins: None,
             tls_route_plugins: None,

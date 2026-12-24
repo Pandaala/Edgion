@@ -102,6 +102,11 @@ pub use validate::{applicable_stages_by_name, StageSet, HTTP_PLUGIN_STAGE_EXCEPT
 )]
 #[serde(rename_all = "camelCase")]
 pub struct EdgionPluginsSpec {
+    /// Controller decisions for cross-namespace LinkSys targets in this generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub link_sys_grants: Option<Box<crate::refs::link_sys_grants::LinkSysGrants>>,
+
     /// Controller-computed status for this deployment, transported to the Gateway.
     /// Never supplied by operators or used as the persisted status history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -157,6 +162,7 @@ pub struct EdgionPluginsSpec {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EdgionPluginsSpecShadow {
+    link_sys_grants: Option<Box<crate::refs::link_sys_grants::LinkSysGrants>>,
     #[serde(default)]
     current_status: Option<ConditionsStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,6 +182,7 @@ struct EdgionPluginsSpecShadow {
 impl From<EdgionPluginsSpecShadow> for EdgionPluginsSpec {
     fn from(shadow: EdgionPluginsSpecShadow) -> Self {
         EdgionPluginsSpec {
+            link_sys_grants: shadow.link_sys_grants,
             current_status: shadow.current_status,
             waf: shadow.waf,
             request_plugins: shadow.request_plugins,

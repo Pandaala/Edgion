@@ -58,9 +58,10 @@ validation still owns ref/limits pairing and the existing ASCII alphanumeric/-/_
 target grammar. The runtime keeps the same key and live typed Redis lookup.
 
 Equivalent backend/pool Arc reuse, counter identity, partial-good credentials and
-captured snapshot lifetimes remain unchanged. This is a Redis-field boundary;
-it adds no Grant and does not claim to validate the separate resolved Secret
-material channel.
+captured snapshot lifetimes remain unchanged. A foreign Redis target requires
+[LinkSys authorization](11-reference-grant.md#fixed-linksys-consumers) before
+pool compilation. A denied connector withdraws the whole pool regardless of
+Redis failure policy. Credential Secret resolution remains separate.
 
 ## Controller credential Secret field ownership
 

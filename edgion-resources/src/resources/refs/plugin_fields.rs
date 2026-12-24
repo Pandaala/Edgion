@@ -2,6 +2,7 @@
 //!
 //! Credential accessors take no raw reference, field index, profile or source identity.
 //! Mirror accessors index the actual owning resource without extending credential topology.
+use super::link_sys_grants::LinkSysGrants;
 use super::owned::{topology_revision, TopologyLoan};
 use super::owned::{FieldContract, FieldSlot, FieldWire, OwnerSnapshot, PreparedSlot};
 use super::template_fields::{PreparedTemplateAtom, TemplateAtom};
@@ -637,6 +638,7 @@ macro_rules! readonly_stage {
                 .flatten()
                 .zip(&self.prepared.snapshot.stages[$index])
                 .map(|(entry, prepared)| BoundPluginEntry {
+                    grants: self.owner.spec.link_sys_grants.as_deref(),
                     plugin: &entry.plugin,
                     enabled: entry.enable,
                     prepared,
@@ -656,6 +658,7 @@ macro_rules! mutable_stage {
                 .flatten()
                 .zip(&self.prepared.snapshot.stages[$index])
                 .map(|(entry, prepared)| BoundPluginEntryMut {
+                    grants: self.owner.spec.link_sys_grants.as_deref(),
                     plugin: &mut entry.plugin,
                     enabled: entry.enable,
                     prepared,
@@ -675,6 +678,18 @@ impl PluginBindingsMut<'_> {
     mutable_stage!(response_filter_entries, upstream_response_filter_plugins, 1);
     mutable_stage!(response_body_filter_entries, upstream_response_body_filter_plugins, 2);
     mutable_stage!(response_entries, upstream_response_plugins, 3);
+}
+
+pub(super) fn visit_link_sys_fields(plugin: &EdgionPlugin, visit: &mut dyn FnMut(Option<&str>, &str)) {
+    if HttpLinkSysConfig::is_reference_bearing(plugin) {
+        visit_fields(plugin, &mut |atom| {
+            if let Atom::LinkSys { namespace, name } = atom {
+                if !matches!(plugin, EdgionPlugin::AiProxy(_)) || name.is_ascii() {
+                    visit(namespace, name);
+                }
+            }
+        });
+    }
 }
 
 /// A borrowed configuration variant view, not an independently unforgeable proof.
@@ -777,6 +792,7 @@ impl BoundManagedHttpConfig<'_> {
 }
 
 pub struct BoundPluginEntry<'a> {
+    grants: Option<&'a LinkSysGrants>,
     plugin: &'a EdgionPlugin,
     enabled: bool,
     prepared: &'a PreparedEntry,
@@ -861,6 +877,7 @@ pub struct BoundPluginEntry<'a> {
 /// token.validated().unwrap();
 /// ```
 pub struct BoundPluginEntryMut<'a> {
+    grants: Option<&'a LinkSysGrants>,
     plugin: &'a mut EdgionPlugin,
     enabled: bool,
     prepared: &'a PreparedEntry,
@@ -963,7 +980,7 @@ macro_rules! entry_access {
                 .namespace()
                 .ok_or(ReferenceError::InvalidNamespace)
         }
-        /// Lend actual fixed LinkSys configuration after current topology/source checks.
+        /// Check current authority before any cache reuse, including async DSL.
         ///
         /// ```compile_fail
         /// use edgion_resources::resources::refs::plugin_fields::PreparedPluginReferences;
@@ -981,13 +998,17 @@ macro_rules! entry_access {
         /// drop(config);
         /// ```
         pub fn link_sys_config(&self) -> Result<Option<HttpLinkSysConfig<'_>>, ReferenceError> {
-            let references = self.references()?;
+            self.references()?;
             if !self.prepared.supported || !self.enabled {
                 return Ok(None);
             }
             let config = HttpLinkSysConfig::from_plugin(self.plugin);
             if config.is_some() {
-                references.validate_source()?;
+                for atom in &self.prepared.atoms {
+                    if let PreparedAtom::LinkSys { namespace, name } = atom {
+                        LinkSysGrants::check(self.grants, &self.topology.owner, namespace.as_deref(), name)?;
+                    }
+                }
             }
             Ok(config)
         }

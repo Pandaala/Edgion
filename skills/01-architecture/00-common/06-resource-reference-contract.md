@@ -168,6 +168,10 @@ when the slice namespace is absent.
 
 ## Grant policy boundaries
 
+- Fixed Redis and Webhook references on EdgionPlugins, EdgionStreamPlugins and
+  EdgionBackend require a matching target-side Grant for cross-namespace use,
+  independently of the process validation switch. See the
+  [LinkSys consumer contract](../05-resources/11-reference-grant.md#fixed-linksys-consumers).
 - `enable_reference_grant_validation` is process-wide and default-on; its effect
   is field-specific. Turning it off never relaxes identity syntax or removes
   recovery dependency edges.

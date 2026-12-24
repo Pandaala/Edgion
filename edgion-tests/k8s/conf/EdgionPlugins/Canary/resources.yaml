@@ -294,7 +294,7 @@ spec:
           - name: X-Edgion-Outcome
             "on": [fail-close]
       config:
-        redisRef: "default/redis-not-found"
+        redisRef: "edgion-default/redis-not-found"
         onRedisFailure: Deny
         rejectStatus: 429
         rejectMessage: "Redis unavailable (dye fail-close)"
@@ -352,7 +352,7 @@ spec:
           - name: X-Edgion-Outcome
             "on": [fail-open]
       config:
-        redisRef: "default/redis-not-found"
+        redisRef: "edgion-default/redis-not-found"
         onRedisFailure: Allow
         rejectStatus: 429
         rejectMessage: "Redis unavailable (dye fail-open)"
@@ -428,7 +428,7 @@ spec:
           - name: X-Edgion-Outcome
             "on": [fail-open]
       config:
-        redisRef: "default/redis-not-found"
+        redisRef: "edgion-default/redis-not-found"
         onRedisFailure: Allow
         rejectStatus: 429
         rejectMessage: "unused (fail-open)"

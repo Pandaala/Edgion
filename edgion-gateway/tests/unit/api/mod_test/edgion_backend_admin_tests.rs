@@ -21,6 +21,7 @@ fn ai_backend(name: &str, endpoint: &str, credential: Option<&[u8]>) -> EdgionBa
     });
     let spec = EdgionBackendSpec {
         current_status: None,
+        link_sys_grants: None,
         ai: AiBackendSpec {
             provider: AiProvider::OpenAICompatible,
             endpoint: Some(endpoint.to_string()),

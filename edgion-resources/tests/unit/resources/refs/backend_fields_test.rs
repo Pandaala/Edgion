@@ -1,4 +1,5 @@
 use super::*;
+use crate::refs::link_sys_grants::LinkSysConsumer;
 use serde_json::json;
 
 fn owner() -> EdgionBackend {
@@ -17,6 +18,10 @@ fn owner() -> EdgionBackend {
 fn actual_backend_redis_field_borrows_exact_target_and_checks_source_not_uid() {
     let mut owner = owner();
     assert!(owner.spec.validate().is_ok());
+    assert!(BackendCredentialPoolField::from_backend(&owner)
+        .redis_reference()
+        .is_err());
+    owner.bind_link_sys_grants(|_| true);
     let reference = BackendCredentialPoolField::from_backend(&owner)
         .redis_reference()
         .unwrap()
@@ -55,6 +60,7 @@ fn backend_schema_retains_ascii_pairing_and_fresh_field_loans_observe_changes() 
     for value in ["Upper_case/Target_1", "apps/cache"] {
         owner.spec.ai.credential_pool.redis_ref = Some(value.into());
         assert!(owner.spec.validate().is_ok());
+        owner.bind_link_sys_grants(|_| true);
         assert_eq!(
             BackendCredentialPoolField::from_backend(&owner)
                 .redis_reference()

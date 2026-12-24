@@ -123,7 +123,7 @@ conf_center:
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `enable_reference_grant_validation` | `Boolean` | `true` | 启用 ReferenceGrant 跨命名空间引用校验，关闭后跨命名空间引用不受限制 |
+| `enable_reference_grant_validation` | `Boolean` | `true` | 控制常规跨命名空间引用校验。部分字段始终需要授权，例如[跨命名空间共享 LinkSys](../infrastructure/reference-grant.md#跨命名空间共享-linksys) 的 Redis 和 Webhook 引用。 |
 
 ### [conf_sync]
 

@@ -20,6 +20,9 @@ A single `LinkSys` object describes exactly one connector. The top-level `spec.t
 
 `LinkSys` is a Namespaced resource with the short name `lsys`. `kubectl get linksys` shows the `Accepted` and `ResolvedRefs` conditions at a glance.
 
+To share a Redis or Webhook connector across namespaces, [authorize the consumer](./reference-grant.md#share-a-linksys-across-namespaces).
+The connector's permission to read Secrets is separate.
+
 ### Unsupported connector types
 
 The CRD accepts an open string for `spec.type`, so a new supported connector name

@@ -192,7 +192,7 @@ The tagged enum accepts exactly `file_system`, `kubernetes`, or `etcd`.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enable_reference_grant_validation` | `bool` | `true` | Enable ReferenceGrant validation; disabling lifts cross-namespace reference restrictions |
+| `enable_reference_grant_validation` | `bool` | `true` | Controls general cross-namespace validation. Field-specific requirements such as [fixed LinkSys consumers](../../01-architecture/05-resources/11-reference-grant.md#fixed-linksys-consumers) still apply when disabled. |
 
 Plugin execution policy belongs to
 [`EdgionGatewayConfig.spec.pluginPolicy`](02-edgion-gateway-config.md#specpluginpolicy).

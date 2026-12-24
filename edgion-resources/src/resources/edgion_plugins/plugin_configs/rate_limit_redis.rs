@@ -361,14 +361,7 @@ impl RateLimitRedisConfig {
         // but DO NOT mirror the `policy.interval_duration = Some(dur)` assignment.
 
         // redis_ref format check
-        let ref_parts: Vec<&str> = self.redis_ref.split('/').collect();
-        if ref_parts.len() != 2
-            || ref_parts[0].is_empty()
-            || ref_parts[1].is_empty()
-            || !ref_parts
-                .iter()
-                .all(|p| p.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_'))
-        {
+        if !crate::refs::link_sys_grants::valid_key(&self.redis_ref) {
             return Some(format!(
                 "Invalid redis_ref '{}': must be 'namespace/name' (alphanumeric, '-', '_' only)",
                 self.redis_ref

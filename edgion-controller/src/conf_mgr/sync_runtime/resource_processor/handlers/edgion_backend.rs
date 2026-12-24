@@ -3,8 +3,8 @@
 use crate::conf_mgr::sync_runtime::resource_processor::credential::pipeline::resolve_backend_secret;
 use crate::conf_mgr::sync_runtime::resource_processor::credential::AuthorizedSecret;
 use crate::conf_mgr::sync_runtime::resource_processor::{
-    condition_false, condition_reasons, condition_true, condition_types, HandlerContext, ProcessResult,
-    ProcessorHandler, ResolvedRefsError, ResourceRef,
+    accepted_condition, condition_false, condition_reasons, condition_true, condition_types, HandlerContext,
+    ProcessResult, ProcessorHandler, ResolvedRefsError, ResourceRef,
 };
 use edgion_resources::prelude_resources::EdgionBackend;
 use edgion_resources::resources::common::Condition;
@@ -133,6 +133,7 @@ impl ProcessorHandler<EdgionBackend> for EdgionBackendHandler {
         backend.spec.reconcile_outcome = None;
         ctx.secret_ref_manager().clear_value_refs(&owner);
         ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&owner);
+        super::link_sys_refs::bind(&mut backend, &owner, ctx);
 
         for credential in &mut backend.spec.ai.credential_pool.credentials {
             credential.credential.secret = None;
@@ -217,6 +218,14 @@ impl ProcessorHandler<EdgionBackend> for EdgionBackendHandler {
         let generation = backend.metadata.generation;
         let outcome = backend.spec.reconcile_outcome.as_ref();
         let structural_valid = validation_errors.is_empty();
+        let no_partial_pool = || {
+            condition_false(
+                condition_types::PARTIALLY_INVALID,
+                condition_reasons::ALL_RULES_VALID,
+                "No partially valid credential pool",
+                generation,
+            )
+        };
 
         let (mut accepted, mut resolved_refs, mut partially_invalid) = if !structural_valid {
             (
@@ -232,12 +241,19 @@ impl ProcessorHandler<EdgionBackend> for EdgionBackendHandler {
                     "Backend configuration is invalid",
                     generation,
                 ),
+                no_partial_pool(),
+            )
+        } else if let Some(error) = super::link_sys_refs::status_error(backend) {
+            // A denied quota connector blocks the entire pool, including otherwise valid credentials.
+            (
+                accepted_condition(generation),
                 condition_false(
-                    condition_types::PARTIALLY_INVALID,
-                    condition_reasons::ALL_RULES_VALID,
-                    "No partially valid credential pool",
+                    condition_types::RESOLVED_REFS,
+                    error.reason(),
+                    truncate_status_message(error.message()),
                     generation,
                 ),
+                no_partial_pool(),
             )
         } else {
             let outcome = match outcome {
@@ -284,16 +300,7 @@ impl ProcessorHandler<EdgionBackend> for EdgionBackendHandler {
                     generation,
                 )
             };
-            (
-                condition_true(
-                    condition_types::ACCEPTED,
-                    condition_reasons::ACCEPTED,
-                    "Resource accepted",
-                    generation,
-                ),
-                resolved,
-                partial,
-            )
+            (accepted_condition(generation), resolved, partial)
         };
 
         let Some(status) = backend

@@ -30,6 +30,7 @@ pub(crate) mod hostname_resolution;
 mod http_route;
 mod ip_list_refs;
 mod link_sys;
+mod link_sys_refs;
 mod plugins;
 mod reference_grant;
 mod request_mirror;

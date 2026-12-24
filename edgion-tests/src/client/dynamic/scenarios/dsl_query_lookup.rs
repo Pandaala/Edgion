@@ -17,7 +17,7 @@ phase_factory!(absent, "absent");
 phase_factory!(published, "published");
 phase_factory!(initial, "initial");
 phase_factory!(rotated, "rotated");
-phase_factory!(invalid_retained, "invalid-retained");
+phase_factory!(invalid_update, "invalid-update");
 phase_factory!(unconfigured, "unconfigured");
 phase_factory!(fresh_invalid, "fresh-invalid");
 phase_factory!(recovered, "recovered");
@@ -43,8 +43,8 @@ static PHASES: &[PhaseSuite] = &[
         factory: rotated,
     },
     PhaseSuite {
-        name: "invalid-retained",
-        factory: invalid_retained,
+        name: "invalid-update",
+        factory: invalid_update,
     },
     PhaseSuite {
         name: "unconfigured",
@@ -150,7 +150,7 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             ctx.apply_dir("updates/rotate").await?;
             ctx.wait_phase(SCENARIO, "rotated", Duration::from_secs(20)).await?;
             ctx.apply_dir("updates/invalid").await?;
-            ctx.wait_phase(SCENARIO, "invalid-retained", Duration::from_secs(20))
+            ctx.wait_phase(SCENARIO, "invalid-update", Duration::from_secs(20))
                 .await?;
             ctx.apply_dir("updates/recovered").await?;
             ctx.wait_phase(SCENARIO, "recovered", Duration::from_secs(20)).await?;

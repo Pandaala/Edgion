@@ -95,6 +95,9 @@ impl CompiledPlugins {
             && !artifact(previous)
             && self.retain_previous_on_invalid_update
             && previous.is_activatable
+            // A retained runtime must never outlive its cross-namespace authorization.
+            && self.spec.spec.link_sys_grants.is_none()
+            && previous.spec.spec.link_sys_grants.is_none()
             && !self.has_cross_namespace_mirror()
             && !previous.has_cross_namespace_mirror()
             && !self.has_non_retainable_auth()
@@ -261,6 +264,7 @@ fn clone_for_compilation_with(
         status: owner.status.clone(),
         spec: EdgionPluginsSpec {
             current_status: owner.spec.current_status.clone(),
+            link_sys_grants: owner.spec.link_sys_grants.clone(),
             waf: owner.spec.waf.clone(),
             request_plugins,
             upstream_response_filter_plugins,

@@ -44,6 +44,11 @@ pub use crate::resources::edgion_plugins::DefaultAction;
 )]
 #[serde(rename_all = "camelCase")]
 pub struct EdgionStreamPluginsSpec {
+    /// Controller decisions for cross-namespace LinkSys targets in this generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub link_sys_grants: Option<Box<crate::refs::link_sys_grants::LinkSysGrants>>,
+
     /// Controller-computed status for this deployment, transported to the Gateway.
     /// Never supplied by operators or used as the persisted status history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,6 +77,7 @@ pub struct EdgionStreamPluginsSpec {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EdgionStreamPluginsSpecShadow {
+    link_sys_grants: Option<Box<crate::refs::link_sys_grants::LinkSysGrants>>,
     #[serde(default)]
     current_status: Option<ConditionsStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -83,6 +89,7 @@ struct EdgionStreamPluginsSpecShadow {
 impl From<EdgionStreamPluginsSpecShadow> for EdgionStreamPluginsSpec {
     fn from(shadow: EdgionStreamPluginsSpecShadow) -> Self {
         EdgionStreamPluginsSpec {
+            link_sys_grants: shadow.link_sys_grants,
             current_status: shadow.current_status,
             plugins: shadow.plugins,
             tls_route_plugins: shadow.tls_route_plugins,

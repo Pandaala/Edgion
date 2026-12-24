@@ -44,6 +44,7 @@ fn ai_spec(provider: AiProvider) -> AiBackendSpec {
 fn spec(provider: AiProvider) -> EdgionBackendSpec {
     EdgionBackendSpec {
         current_status: None,
+        link_sys_grants: None,
         ai: ai_spec(provider),
         reconcile_outcome: None,
     }

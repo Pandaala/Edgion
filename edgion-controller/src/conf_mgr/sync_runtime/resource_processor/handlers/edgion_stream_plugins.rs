@@ -3,7 +3,7 @@
 //! Handles EdgionStreamPlugins resources with Gateway API standard status management.
 
 use crate::conf_mgr::sync_runtime::resource_processor::status_utils::{
-    condition_false, condition_reasons, condition_true, partially_invalid_condition, pick_resolved_refs_reason,
+    condition_false, condition_reasons, condition_true, partially_invalid_condition, resolved_refs_condition,
     update_condition, ResolvedRefsError,
 };
 use crate::conf_mgr::sync_runtime::resource_processor::{
@@ -179,9 +179,10 @@ impl ProcessorHandler<EdgionStreamPlugins> for EdgionStreamPluginsHandler {
             esp.metadata.name.clone().unwrap_or_default(),
         );
         ctx.runtime().edgion_config_data_refs.clear_refs_from(&resource_ref);
-        let esp_ns = esp.metadata.namespace.as_deref().unwrap_or("default");
         let cross_mgr = &ctx.runtime().cross_ns_ref_mgr;
         cross_mgr.clear_value_refs(&resource_ref);
+        super::link_sys_refs::bind(&mut esp, &resource_ref, ctx);
+        let esp_ns = esp.metadata.namespace.as_deref().unwrap_or("default");
         for (target_ns, name) in Self::iter_gcir_refs(&esp) {
             let key = EdgionConfigDataStore::make_key(Some(&target_ns), &name);
             ctx.runtime().edgion_config_data_refs.add_ref(key, resource_ref.clone());
@@ -234,6 +235,7 @@ impl ProcessorHandler<EdgionStreamPlugins> for EdgionStreamPluginsHandler {
         // ResolvedRefs: each GlobalConnectionIpRestriction activeProfileRef must
         // resolve to an existing EdgionConfigData of the `Selector` variant.
         let mut resolved_errors = resolve_refs(esp, ctx);
+        resolved_errors.extend(super::link_sys_refs::status_error(esp));
         ctx.append_ip_binding_errors(&mut resolved_errors);
         let resolved_refs = if resolved_errors.is_empty() {
             condition_true(
@@ -243,13 +245,7 @@ impl ProcessorHandler<EdgionStreamPlugins> for EdgionStreamPluginsHandler {
                 generation,
             )
         } else {
-            let reason = pick_resolved_refs_reason(&resolved_errors);
-            let message = resolved_errors
-                .iter()
-                .map(|e| e.message())
-                .collect::<Vec<_>>()
-                .join("; ");
-            condition_false(condition_types::RESOLVED_REFS, reason, message, generation)
+            resolved_refs_condition(&resolved_errors, generation)
         };
 
         let partially_invalid = partially_invalid_condition(None, generation);

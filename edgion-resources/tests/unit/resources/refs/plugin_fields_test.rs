@@ -501,7 +501,7 @@ fn descriptor_generation_and_ordinal_are_bound_without_material_provenance_claim
 
 fn fixed_link_sys_entries() -> Vec<serde_json::Value> {
     vec![
-        json!({"type":"Dsl","config":{"name":"program","source":"return next()","linkSysRefs":[{"namespace":"raw/ns","name":"redis_alias"}]}}),
+        json!({"type":"Dsl","config":{"name":"program","source":"return next()","linkSysRefs":[{"namespace":"apps","name":"redis_alias"}]}}),
         json!({"type":"RateLimitRedis","config":{"redisRef":"apps/cache","quotas":[]}}),
         json!({"type":"GraphqlRateLimit","config":{"schema":"type Query { name: String }","redisRef":"apps/cache","policies":[{"rate":100,"interval":"1s"}]}}),
         json!({"type":"WebhookKeyGet","config":{"vars":[{"name":"result","webhookRef":"apps/hook","extract":{"source":"bodyText"}}]}}),
@@ -511,10 +511,20 @@ fn fixed_link_sys_entries() -> Vec<serde_json::Value> {
 
 #[test]
 fn fixed_link_sys_configs_bind_actual_owner_and_original_variant() {
+    use crate::refs::link_sys_grants::LinkSysConsumer;
     for value in fixed_link_sys_entries() {
         let mut owner: EdgionPlugins =
             serde_json::from_value(json!({"metadata":{"name":"plugins"},"spec":{"requestPlugins":[value]}})).unwrap();
         let prepared = PreparedPluginReferences::from_plugins(&owner);
+        assert!(prepared
+            .bind(&owner)
+            .unwrap()
+            .request_entries()
+            .next()
+            .unwrap()
+            .link_sys_config()
+            .is_err());
+        owner.bind_link_sys_grants(|query| query.target().scope().namespace() == Some("apps"));
         let binding = prepared.bind(&owner).unwrap();
         let entry = binding.request_entries().next().unwrap();
         assert!(entry.link_sys_config().unwrap().is_some());
@@ -555,6 +565,46 @@ fn fixed_link_sys_configs_bind_actual_owner_and_original_variant() {
             .unwrap()
             .is_none());
     }
+}
+
+#[test]
+fn fixed_link_sys_grants_round_trip_and_match_each_distinct_target_and_owner() {
+    use crate::refs::link_sys_grants::LinkSysConsumer;
+    let mut owner: EdgionPlugins = serde_json::from_value(json!({
+        "metadata":{"name":"plugins","namespace":"apps","uid":"first","generation":1},
+        "spec":{"requestPlugins":[{"type":"WebhookKeyGet","config":{"vars":[
+            {"name":"a","webhookRef":"shared/one","extract":{"source":"bodyText"}},
+            {"name":"b","webhookRef":"shared/two","extract":{"source":"bodyText"}},
+            {"name":"c","webhookRef":"shared/one","extract":{"source":"bodyText"}},
+            {"name":"d","webhookRef":"apps/local","extract":{"source":"bodyText"}}
+        ]}}]}
+    }))
+    .unwrap();
+    let usable = |owner: &EdgionPlugins| {
+        let prepared = PreparedPluginReferences::from_plugins(owner);
+        let binding = prepared.bind(owner).unwrap();
+        let entry = binding.request_entries().next().unwrap();
+        matches!(entry.link_sys_config(), Ok(Some(_)))
+    };
+    let mut checks = 0;
+    owner.bind_link_sys_grants(|query| {
+        checks += 1;
+        assert_eq!(query.target().scope().namespace(), Some("shared"));
+        query.target().name() == "one"
+    });
+    assert_eq!(checks, 2);
+    assert_eq!(owner.denied_link_sys(), Some(("shared", "two")));
+    assert!(!usable(&owner));
+    owner.bind_link_sys_grants(|_| true);
+    let mut synced: EdgionPlugins = serde_json::from_value(serde_json::to_value(&owner).unwrap()).unwrap();
+    assert!(usable(&synced));
+    synced.metadata.uid = Some("replacement".into());
+    assert!(!usable(&synced));
+    let EdgionPlugin::WebhookKeyGet(config) = &mut owner.spec.request_plugins.as_mut().unwrap()[0].plugin else {
+        unreachable!()
+    };
+    config.vars[0].webhook_ref = "other/one".into();
+    assert!(!usable(&owner));
 }
 
 #[test]

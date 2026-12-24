@@ -26,6 +26,7 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Cross-namespace Redis and Webhook consumer grants](regression-guards/consumer-reference-grants.md)
 - [Elasticsearch HTTP errors omit endpoint details](regression-guards/elasticsearch-http-error-redaction.md)
 
 - [Elasticsearch health responses are bounded before parsing](regression-guards/elasticsearch-health-response-bound.md)

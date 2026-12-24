@@ -11,7 +11,7 @@
 //! - update_status: Validate `clusterRegionRef` resolves to a `ClusterRegionSetting` EdgionConfigData
 
 use crate::conf_mgr::sync_runtime::resource_processor::status_utils::{
-    condition_false, condition_reasons, condition_true, partially_invalid_condition, pick_resolved_refs_reason,
+    condition_false, condition_reasons, condition_true, partially_invalid_condition, resolved_refs_condition,
     update_condition, ResolvedRefsError,
 };
 use crate::conf_mgr::sync_runtime::resource_processor::{
@@ -307,11 +307,9 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
         ctx.runtime()
             .credential_source_registry
             .remove_consumer(&resource_ref.resource_key());
-        // One cross-namespace index covers both Secret and EdgionConfigData
-        // references. Clear it before any resolver starts rebuilding either
-        // class; clearing later would erase Secret refs registered above the
-        // EdgionConfigData pass and prevent ReferenceGrant revalidation.
+        // Clear the shared Grant index once before any resolver rebuilds its edges.
         ctx.runtime().cross_ns_ref_mgr.clear_value_refs(&resource_ref);
+        super::link_sys_refs::bind(&mut ep, &resource_ref, ctx);
 
         let credential_references = PreparedPluginReferences::from_plugins(&ep);
         super::plugins::grpc_descriptor::resolve(&mut ep, &credential_references, &resource_ref, ctx);
@@ -498,6 +496,7 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
             ep.metadata.name.clone().unwrap_or_default(),
         );
         let mut resolved_errors = super::plugins::grpc_descriptor::status_errors(ep, &resource_ref, ctx);
+        resolved_errors.extend(super::link_sys_refs::status_error(ep));
         ctx.append_ip_binding_errors(&mut resolved_errors);
         resolved_errors.extend(cred::bound_credential_status_errors(ep, &resource_ref, ctx));
         resolved_errors.extend(cred::credential_injector_status_errors(ep, &resource_ref, ctx));
@@ -591,13 +590,7 @@ impl ProcessorHandler<EdgionPlugins> for EdgionPluginsHandler {
         } else {
             // Classifier order determines message order; the shared priority
             // helper independently selects the most severe reason.
-            let reason = pick_resolved_refs_reason(&resolved_errors);
-            let message = resolved_errors
-                .iter()
-                .map(|e| e.message())
-                .collect::<Vec<_>>()
-                .join("; ");
-            condition_false(condition_types::RESOLVED_REFS, reason, message, generation)
+            resolved_refs_condition(&resolved_errors, generation)
         };
 
         let mut partial_messages = Vec::new();

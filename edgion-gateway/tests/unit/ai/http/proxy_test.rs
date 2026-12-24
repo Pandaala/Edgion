@@ -738,6 +738,7 @@ fn captured_backend_skew_cannot_hide_unresolved_tpm_or_provider_changes() {
         Arc::new(declared.clone()),
     )]));
     let before = store.snapshot();
+    assert!(before.get_by_key("tenant-b/provider").is_some());
     let mut config = config();
     config.usage_observation = AiUsageObservation::Off;
     config.inject_usage_tracking = false;
@@ -755,13 +756,14 @@ fn captured_backend_skew_cannot_hide_unresolved_tpm_or_provider_changes() {
         requests_per_minute: None,
         tokens_per_minute: Some(1000),
     });
-    declared.spec.ai.credential_pool.redis_ref = Some("default/accounting".into());
+    declared.spec.ai.credential_pool.redis_ref = Some("tenant-b/accounting".into());
     declared.spec.ai.credential_pool.credentials.push(missing);
     store.full_set(&HashMap::from([(
         "tenant-b/provider".to_string(),
         Arc::new(declared.clone()),
     )]));
     let current = store.snapshot();
+    assert!(current.get_by_key("tenant-b/provider").is_some());
     assert!(captured_backend_contract_valid(
         &config,
         std::slice::from_ref(&backend),

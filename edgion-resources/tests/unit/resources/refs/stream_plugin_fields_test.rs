@@ -16,7 +16,13 @@ fn owner(distributed: bool) -> EdgionStreamPlugins {
 
 #[test]
 fn active_stream_redis_field_checks_actual_owner_and_preserves_target_grammar() {
+    use crate::refs::link_sys_grants::LinkSysConsumer;
     let mut owner = owner(true);
+    assert!(StreamConnectionRateLimitField::from_plugins(&owner, 0)
+        .unwrap()
+        .configuration()
+        .is_err());
+    owner.bind_link_sys_grants(|_| true);
     let field = StreamConnectionRateLimitField::from_plugins(&owner, 0).unwrap();
     let config = field.configuration().unwrap();
     let EdgionStreamPlugin::ConnectionRateLimit(actual) = &owner.spec.plugins.as_ref().unwrap()[0].plugin else {

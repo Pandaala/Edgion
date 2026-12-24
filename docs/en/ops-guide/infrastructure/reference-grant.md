@@ -149,6 +149,45 @@ cases, `Programmed` remains false. The Controller still syncs an explicit `Inval
 The Gateway skips the affected listeners at startup or rejects new connections on them when a
 grant is withdrawn at runtime.
 
+## Share a LinkSys across namespaces
+
+Suppose a rate limiter in `apps` sets `redisRef: shared/quota`. Create this grant
+in the connector's namespace, `shared`. It allows every `EdgionPlugins` resource
+in `apps` to use this one connector.
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: ReferenceGrant
+metadata:
+  name: allow-apps-quota
+  namespace: shared
+spec:
+  from:
+    - group: edgion.io
+      kind: EdgionPlugins
+      namespace: apps
+  to:
+    - group: edgion.io
+      kind: LinkSys
+      name: quota
+```
+
+Use the kind of the resource holding the reference in `from.kind`. Same-namespace
+references need no grant.
+
+| Source kind | Fields |
+|---|---|
+| `EdgionPlugins` | RateLimitRedis and GraphqlRateLimit `redisRef`, WebhookKeyGet `vars[].webhookRef`, DSL `linkSysRefs[]`, AiProxy `tokenQuota.redisRef` |
+| `EdgionStreamPlugins` | ConnectionRateLimit `redisRef` when Redis is active |
+| `EdgionBackend` | `spec.ai.credentialPool.redisRef` |
+
+Add grants for existing cross-namespace references before upgrading. These fields
+require permission even when the Controller's general reference validation switch
+is off. Missing grants produce `ResolvedRefs=False` with `RefNotPermitted` on the
+consumer. Once revocation has synced, the Gateway rejects requests or connections
+using the affected plugin and withdraws an affected AI backend. `onRedisFailure: Allow`
+applies only to runtime failures. Restoring permission needs no restart or consumer edit.
+
 ## Field reference
 
 | Field | Type | Description |

@@ -472,6 +472,23 @@ impl StreamPlugin for CountedPassingStreamPlugin {
 }
 
 #[tokio::test]
+async fn stream_redis_requires_current_grant_even_with_cached_allow() {
+    use edgion_resources::refs::link_sys_grants::LinkSysConsumer;
+    let mut owner = active_redis_owner(false);
+    owner.metadata.namespace = Some("apps".into());
+    let mut cache = vec![None];
+    let context = StreamContext::new("127.0.0.1".parse().unwrap(), 21982, StreamLayer::Stage1, 1);
+    for permitted in [true, false, true] {
+        owner.bind_link_sys_grants(|_| permitted);
+        let runtime = actual_redis_runtime(&owner, None, &mut cache);
+        assert_eq!(
+            matches!(runtime.run(&context).await, StreamPluginResult::Allow),
+            permitted
+        );
+    }
+}
+
+#[tokio::test]
 async fn active_redis_owner_gate_precedes_allow_failure_policy_and_cached_execution() {
     let context = StreamContext::new("127.0.0.1".parse().unwrap(), 21981, StreamLayer::Stage1, 1);
     for per_source in [false, true] {

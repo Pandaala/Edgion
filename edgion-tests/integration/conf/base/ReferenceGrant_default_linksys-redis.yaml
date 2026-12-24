@@ -1,0 +1,39 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: ReferenceGrant
+metadata:
+  name: allow-shared-redis
+  namespace: default
+spec:
+  from:
+    - {group: edgion.io, kind: EdgionPlugins, namespace: edgion-default}
+    - {group: edgion.io, kind: EdgionPlugins, namespace: edgion-test}
+    - {group: edgion.io, kind: EdgionStreamPlugins, namespace: edgion-test}
+    - {group: edgion.io, kind: EdgionBackend, namespace: edgion-test}
+  to:
+    - {group: edgion.io, kind: LinkSys, name: redis-test}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: ReferenceGrant
+metadata:
+  name: allow-credential-exhaustion-redis
+  namespace: default
+spec:
+  from:
+    - {group: edgion.io, kind: EdgionBackend, namespace: edgion-test}
+  to:
+    - {group: edgion.io, kind: LinkSys, name: credential-exhaustion-redis}
+---
+# These fixtures exercise missing-provider behavior after authorization.
+apiVersion: gateway.networking.k8s.io/v1
+kind: ReferenceGrant
+metadata:
+  name: allow-missing-redis-fixtures
+  namespace: default
+spec:
+  from:
+    - {group: edgion.io, kind: EdgionPlugins, namespace: edgion-default}
+  to:
+    - {group: edgion.io, kind: LinkSys, name: graphql-no-such-redis}
+    - {group: edgion.io, kind: LinkSys, name: redis-not-found}
+    - {group: edgion.io, kind: LinkSys, name: not-ready-redis}
+    - {group: edgion.io, kind: LinkSys, name: query-store-not-ready}

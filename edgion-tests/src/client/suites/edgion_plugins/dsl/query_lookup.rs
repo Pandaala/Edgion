@@ -104,6 +104,14 @@ fn observation_failure_message(operation: &str, status: u16, error: Option<&str>
     )
 }
 
+fn redis_namespace() -> &'static str {
+    if std::env::var("EDGION_TEST_K8S_MODE").as_deref() == Ok("true") {
+        "edgion-default"
+    } else {
+        "default"
+    }
+}
+
 pub(crate) async fn redis_api(ctx: &TestContext, operation: &str, payload: Option<Value>) -> Result<Value> {
     let base =
         std::env::var("EDGION_TEST_GATEWAY_ADMIN_URL").unwrap_or_else(|_| format!("http://{}:12001", ctx.target_host));
@@ -113,7 +121,8 @@ pub(crate) async fn redis_api(ctx: &TestContext, operation: &str, payload: Optio
             .path_segments_mut()
             .map_err(|_| anyhow!("invalid Redis observation URL"))?;
         path.clear()
-            .extend(["api", "v1", "testing", "link-sys", "redis", "default_redis-test"]);
+            .extend(["api", "v1", "testing", "link-sys", "redis"])
+            .push(&format!("{}_redis-test", redis_namespace()));
         for part in operation.split('/') {
             path.push(part);
         }
@@ -834,13 +843,12 @@ fn executed_config_gate(entry: &Value) -> Option<&Value> {
         .flat_map(|filters| filters.iter())
         .find(|filter| filter["name"] == "RejectInvalidConfig" && filter.get("cond_skip").is_none())
 }
-async fn current_gateway_profile(ctx: &TestContext) -> Result<Value> {
+async fn gateway_data(ctx: &TestContext, path: &str, max_bytes: usize) -> Result<Value> {
     let base =
         std::env::var("EDGION_TEST_GATEWAY_ADMIN_URL").unwrap_or_else(|_| format!("http://{}:12001", ctx.target_host));
     let request = ctx
         .http_client
-        .get(format!("{}/configclient/EdgionPlugins", base.trim_end_matches('/')))
-        .query(&[("namespace", "edgion-default"), ("name", "dsl-query-executor-dynamic")])
+        .get(format!("{}{path}", base.trim_end_matches('/')))
         .timeout(Duration::from_secs(3));
     let token = std::env::var("EDGION_GATEWAY_ADMIN_TOKEN")
         .ok()
@@ -853,21 +861,49 @@ async fn current_gateway_profile(ctx: &TestContext) -> Result<Value> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         ensure!(
-            bytes.len().checked_add(chunk.len()).is_some_and(|size| size <= 65536),
-            "Dynamic profile exceeds bound"
+            bytes
+                .len()
+                .checked_add(chunk.len())
+                .is_some_and(|size| size <= max_bytes),
+            "Gateway response exceeds bound"
         );
         bytes.extend_from_slice(&chunk);
     }
     let mut body: Value = serde_json::from_slice(&bytes)?;
-    ensure!(body["success"] == true, "Gateway profile query failed");
+    ensure!(body["success"] == true, "Gateway query failed");
     Ok(body["data"].take())
 }
+async fn current_gateway_profile(ctx: &TestContext) -> Result<Value> {
+    gateway_data(
+        ctx,
+        "/configclient/EdgionPlugins?namespace=edgion-default&name=dsl-query-executor-dynamic",
+        64 * 1024,
+    )
+    .await
+}
+
+async fn check_executor_generations(ctx: &TestContext, expected: usize) -> Result<()> {
+    let stats = gateway_data(ctx, "/api/v1/debug/store-stats", 8 * 1024 * 1024).await?;
+    let count = stats["plugin_publication_inventory"]["http_generations"]
+        .as_array()
+        .context("Missing HTTP publication generations")?
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|id| id.starts_with("edgion-default/dsl-query-executor-dynamic@"))
+        .count();
+    ensure!(
+        count == expected,
+        "Expected {expected} executor generations, found {count}"
+    );
+    Ok(())
+}
+
 async fn current_missing_profile(ctx: &TestContext) -> Result<()> {
     let resource = current_gateway_profile(ctx).await?;
     let config = &resource["spec"]["requestPlugins"][2]["config"];
     ensure!(
         config["linkSysRefs"][0]["name"] == "query-store-not-ready"
-            && config["linkSysRefs"][0]["namespace"] == "default"
+            && config["linkSysRefs"][0]["namespace"] == redis_namespace()
             && config["source"]
                 .as_str()
                 .is_some_and(|source| source.contains("redis.get_bounded(\"query-store-not-ready\"")),
@@ -875,6 +911,64 @@ async fn current_missing_profile(ctx: &TestContext) -> Result<()> {
     );
     Ok(())
 }
+// Confirm the published generation before sampling traffic. A request to the
+// previous executable cannot establish which policy the new generation selected.
+async fn check_executor_status(ctx: &TestContext, phase: &str) -> Result<()> {
+    if phase == "unconfigured" {
+        return check_executor_generations(ctx, 0).await;
+    }
+    let invalid = matches!(phase, "invalid-update" | "fresh-invalid");
+    if !invalid && !matches!(phase, "recovered" | "missing-provider" | "initial" | "rotated") {
+        return Ok(());
+    }
+    let status = crate::suites::status::helpers::fetch_resource_status(
+        ctx,
+        "EdgionPlugins",
+        "edgion-default",
+        "dsl-query-executor-dynamic",
+    )
+    .await
+    .map_err(|error| anyhow!(error))?;
+    let conditions = crate::suites::status::helpers::controller_local_conditions(&status["status"])
+        .context("Missing dynamic plugin status")?;
+    let accepted = conditions
+        .iter()
+        .find(|condition| condition["type"] == "Accepted")
+        .context("Missing Accepted condition")?;
+    ensure!(
+        accepted["status"] == if invalid { "False" } else { "True" },
+        "Dynamic acceptance status differs"
+    );
+    if let Some(generation) = status["metadata"]["generation"].as_i64() {
+        ensure!(
+            accepted["observedGeneration"].as_i64() == Some(generation),
+            "Accepted belongs to a different resource generation"
+        );
+    }
+    if invalid {
+        let gateway = current_gateway_profile(ctx).await?;
+        ensure!(
+            status["metadata"]["name"] == "dsl-query-executor-dynamic"
+                && status["metadata"]["namespace"] == "edgion-default"
+                && status["metadata"]["resourceVersion"].as_str().is_some()
+                && gateway["metadata"]["resourceVersion"] == status["metadata"]["resourceVersion"]
+                && gateway["metadata"]["generation"] == status["metadata"]["generation"]
+                && gateway["metadata"]["name"] == status["metadata"]["name"]
+                && gateway["metadata"]["namespace"] == status["metadata"]["namespace"]
+                && gateway["spec"]["requestPlugins"][2]["config"]["linkSysRefs"][0]["namespace"] == redis_namespace()
+                && gateway["spec"]["requestPlugins"][2]["config"]["source"] == "unknown_query_builtin()",
+            "Invalid generation has not reached the current Gateway owner"
+        );
+    }
+    // The config cache advances before publication. A successful request alone
+    // cannot distinguish a retained executable from a still-pending update.
+    match phase {
+        "invalid-update" if redis_namespace() == "edgion-default" => check_executor_generations(ctx, 2).await,
+        "recovered" => check_executor_generations(ctx, 1).await,
+        _ => Ok(()),
+    }
+}
+
 impl TestSuite for QueryLookupPhase {
     fn name(&self) -> &str {
         "DSL query-ID dynamic phase"
@@ -914,6 +1008,7 @@ impl TestSuite for QueryLookupPhase {
                             }
                             return Ok(());
                         }
+                        check_executor_status(&ctx, phase).await?;
                         if phase == "missing-provider" {
                             current_missing_profile(&ctx).await?;
                         }
@@ -932,6 +1027,7 @@ impl TestSuite for QueryLookupPhase {
                         )
                         .await?;
                         let expected = match phase {
+                            "invalid-update" if redis_namespace() != "edgion-default" => 500,
                             "fresh-invalid" | "unconfigured" => 500,
                             "missing-provider" => 503,
                             "corrupt" => 502,
@@ -945,17 +1041,17 @@ impl TestSuite for QueryLookupPhase {
                         );
                         if expected != 200 {
                             no_origin(&ctx, DYNAMIC_TAG, before, &reply, expected).await?;
-                            if phase == "fresh-invalid" {
+                            if matches!(phase, "invalid-update" | "fresh-invalid") {
                                 ensure!(
                                     reply.body == br#"{"message":"plugin configuration error"}"#,
-                                    "Fresh invalid owner did not execute the canonical configuration gate"
+                                    "Invalid owner did not execute the canonical configuration gate"
                                 );
                                 let log = ctx
                                     .access_log_client()
                                     .get_access_log_with_retry(&reply.marker, 15, 200)
                                     .await?;
                                 let gate = executed_config_gate(&log.data)
-                                    .context("Fresh invalid DSL did not execute its owned configuration gate")?;
+                                    .context("Invalid DSL did not execute its owned configuration gate")?;
                                 let tokens = gate["log"]
                                     .as_array()
                                     .context("Configuration gate lost private decision tokens")?;
@@ -967,7 +1063,7 @@ impl TestSuite for QueryLookupPhase {
                                         && log.data["match_info"][0]["rsc"]["kind"] == "HTTPRoute"
                                         && log.data["request_info"]["host"] == DYNAMIC_HOST
                                         && log.data["request_info"]["path"] == "/graphql/by-id",
-                                    "Fresh invalid DSL gate lacks canonical execution evidence"
+                                    "Invalid DSL gate lacks canonical execution evidence"
                                 );
                             }
                             if phase == "missing-provider" {
@@ -996,14 +1092,14 @@ impl TestSuite for QueryLookupPhase {
                                 log.status_code() == Some(200) && log.upstream_count() <= 1,
                                 "Dynamic terminal outcome differs"
                             );
-                            if phase == "invalid-retained" {
+                            if phase == "invalid-update" {
                                 ensure!(
                                     reply
                                         .headers
                                         .get("x-dsl-query-stage")
                                         .is_some_and(|value| value == "executor")
                                         && executed_plugin(&log.data, "dsl-query-executor-dynamic").is_some()
-                                        && executed_plugin(&log.data, "RejectInvalidConfig").is_none(),
+                                        && executed_config_gate(&log.data).is_none(),
                                     "Invalid update did not retain a valid DSL executable"
                                 );
                             }
@@ -1022,62 +1118,6 @@ impl TestSuite for QueryLookupPhase {
                                 ensure!(
                                     !old.headers.contains_key("x-dsl-query-stage"),
                                     "Rotated credential entered DSL"
-                                );
-                            }
-                        }
-                        if matches!(
-                            phase,
-                            "invalid-retained"
-                                | "fresh-invalid"
-                                | "recovered"
-                                | "missing-provider"
-                                | "initial"
-                                | "rotated"
-                        ) {
-                            let status = crate::suites::status::helpers::fetch_resource_status(
-                                &ctx,
-                                "EdgionPlugins",
-                                "edgion-default",
-                                "dsl-query-executor-dynamic",
-                            )
-                            .await
-                            .map_err(|error| anyhow!(error))?;
-                            let conditions =
-                                crate::suites::status::helpers::controller_local_conditions(&status["status"])
-                                    .context("Missing dynamic plugin status")?;
-                            let accepted = conditions
-                                .iter()
-                                .find(|condition| condition["type"] == "Accepted")
-                                .context("Missing Accepted condition")?;
-                            ensure!(
-                                accepted["status"]
-                                    == if matches!(phase, "invalid-retained" | "fresh-invalid") {
-                                        "False"
-                                    } else {
-                                        "True"
-                                    },
-                                "Dynamic acceptance status differs"
-                            );
-                            if let Some(generation) = status["metadata"]["generation"].as_i64() {
-                                ensure!(
-                                    accepted["observedGeneration"].as_i64() == Some(generation),
-                                    "Accepted belongs to a different resource generation"
-                                );
-                            }
-                            if matches!(phase, "invalid-retained" | "fresh-invalid") {
-                                let gateway = current_gateway_profile(&ctx).await?;
-                                ensure!(
-                                    status["metadata"]["name"] == "dsl-query-executor-dynamic"
-                                        && status["metadata"]["namespace"] == "edgion-default"
-                                        && status["metadata"]["resourceVersion"].as_str().is_some()
-                                        && gateway["metadata"]["resourceVersion"]
-                                            == status["metadata"]["resourceVersion"]
-                                        && gateway["metadata"]["generation"] == status["metadata"]["generation"]
-                                        && gateway["metadata"]["name"] == status["metadata"]["name"]
-                                        && gateway["metadata"]["namespace"] == status["metadata"]["namespace"]
-                                        && gateway["spec"]["requestPlugins"][2]["config"]["source"]
-                                            == "unknown_query_builtin()",
-                                    "Invalid generation has not reached the current Gateway owner"
                                 );
                             }
                         }

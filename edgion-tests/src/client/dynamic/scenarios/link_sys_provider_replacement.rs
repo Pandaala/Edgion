@@ -5,7 +5,7 @@ use crate::dynamic::scenario::{PhaseSuite, Scenario, ScenarioRunFuture};
 use crate::dynamic::ScenarioCtx;
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
 use anyhow::{ensure, Context, Result};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 const NS: &str = "edgion-test";
@@ -13,6 +13,8 @@ const NAME: &str = "linksys-provider-replacement";
 const AUTH: &str = "linksys-provider-replacement-auth";
 const KEY: &str = "edgion-test/linksys-provider-replacement";
 const HOST: &str = "linksys-provider-replacement.example.com";
+const CONSUMER_NS: &str = "edgion-default";
+const CONSUMER_HOST: &str = "linksys-grant.example.com";
 const TIMEOUT: Duration = Duration::from_secs(45);
 const STABILITY_WINDOW: Duration = Duration::from_secs(10);
 
@@ -21,6 +23,8 @@ enum Phase {
     Absent,
     WebhookV1,
     Redis,
+    Granted,
+    Revoked,
     Unsupported,
     WebhookV2,
     Deleted,
@@ -30,7 +34,7 @@ impl Phase {
     fn provider(self) -> Option<&'static str> {
         match self {
             Self::WebhookV1 | Self::WebhookV2 => Some("webhook"),
-            Self::Redis => Some("redis"),
+            Self::Redis | Self::Granted | Self::Revoked => Some("redis"),
             Self::Absent | Self::Deleted | Self::Unsupported => None,
         }
     }
@@ -122,6 +126,14 @@ static PHASES: &[PhaseSuite] = &[
         factory: redis,
     },
     PhaseSuite {
+        name: "granted",
+        factory: || Box::new(ReplacementSuite(Phase::Granted, Duration::ZERO)),
+    },
+    PhaseSuite {
+        name: "revoked",
+        factory: || Box::new(ReplacementSuite(Phase::Revoked, Duration::ZERO)),
+    },
+    PhaseSuite {
         name: "webhook_v2",
         factory: webhook_v2,
     },
@@ -155,14 +167,14 @@ fn authed(ctx: &TestContext, request: reqwest::RequestBuilder, gateway: bool) ->
     }
 }
 
-async fn resource(ctx: &TestContext, kind: &str, name: &str, gateway: bool) -> Result<Option<Value>> {
+async fn resource(ctx: &TestContext, kind: &str, namespace: &str, gateway: bool) -> Result<Option<Value>> {
     let base = if gateway { gateway_url(ctx) } else { ctx.admin_api_url() };
     let prefix = if gateway { "configclient" } else { "configserver" };
     let response = authed(
         ctx,
         ctx.http_client
             .get(format!("{base}/{prefix}/{kind}"))
-            .query(&[("namespace", NS), ("name", name)]),
+            .query(&[("namespace", namespace), ("name", NAME)]),
         gateway,
     )
     .send()
@@ -223,7 +235,7 @@ async fn check_inventory(ctx: &TestContext, phase: Phase) -> Result<()> {
     let inventory = gateway_data(ctx, "/api/v1/testing/link-sys/redis/clients").await?;
     let clients = inventory.as_array().context("missing Redis client inventory")?;
     ensure!(
-        clients.iter().any(|key| key.as_str() == Some(KEY)) == (phase == Phase::Redis),
+        clients.iter().any(|key| key.as_str() == Some(KEY)) == (phase.provider() == Some("redis")),
         "Redis inventory does not match the current provider"
     );
     Ok(())
@@ -264,7 +276,7 @@ async fn check_traffic(ctx: &TestContext, phase: Phase) -> Result<()> {
         .headers()
         .get("x-replacement-redis")
         .and_then(|value| value.to_str().ok());
-    if phase == Phase::Redis {
+    if phase.provider() == Some("redis") {
         ensure!(
             actual_redis == Some(marker.as_str()),
             "x-replacement-redis: expected {marker:?}, got {actual_redis:?}"
@@ -292,9 +304,52 @@ fn local_conditions(resource: &Value) -> Result<&Vec<Value>> {
         .context("missing current LinkSys conditions")
 }
 
+// The local consumer keeps using the same provider even while the foreign
+// consumer is denied. Check Redis directly so a late rejection cannot mask a write.
+async fn check_grant(ctx: &TestContext, allowed: bool) -> Result<()> {
+    let plugin = resource(ctx, "EdgionPlugins", CONSUMER_NS, false)
+        .await?
+        .context("missing foreign consumer")?;
+    let resolved = local_conditions(&plugin)?
+        .iter()
+        .find(|condition| condition["type"] == "ResolvedRefs")
+        .context("missing consumer ResolvedRefs")?;
+    ensure!(
+        if allowed {
+            resolved["status"] == "True"
+        } else {
+            resolved["status"] == "False" && resolved["reason"] == "RefNotPermitted"
+        },
+        "unexpected consumer authorization status"
+    );
+    let marker = uuid::Uuid::new_v4().to_string();
+    let response = ctx
+        .http_client
+        .get(format!("{}/echo/provider-replacement", ctx.http_url()))
+        .header("Host", CONSUMER_HOST)
+        .header("X-Replacement-Marker", &marker)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await?;
+    let expected = if allowed { 200 } else { 500 };
+    ensure!(
+        response.status().as_u16() == expected,
+        "foreign consumer returned {}",
+        response.status()
+    );
+    let key = format!("edgion:linksys-grant:{marker}");
+    let data = gateway_data(ctx, &format!("/api/v1/testing/link-sys/redis/{NS}_{NAME}/get/{key}")).await?;
+    let expected = if allowed { Value::String(marker) } else { Value::Null };
+    ensure!(
+        data["key"] == key && data.get("value") == Some(&expected),
+        "unexpected Redis marker"
+    );
+    Ok(())
+}
+
 async fn check(ctx: &TestContext, phase: Phase) -> Result<()> {
     for gateway in [false, true] {
-        let current = resource(ctx, "LinkSys", NAME, gateway).await?;
+        let current = resource(ctx, "LinkSys", NS, gateway).await?;
         if let Some(provider) = phase
             .provider()
             .or((phase == Phase::Unsupported).then_some("unsupported"))
@@ -345,10 +400,15 @@ async fn check(ctx: &TestContext, phase: Phase) -> Result<()> {
     }
     check_inventory(ctx, phase).await?;
     if phase == Phase::Absent {
-        for kind in ["HTTPRoute", "EdgionPlugins"] {
+        for (kind, namespace) in [
+            ("HTTPRoute", NS),
+            ("EdgionPlugins", NS),
+            ("HTTPRoute", CONSUMER_NS),
+            ("EdgionPlugins", CONSUMER_NS),
+        ] {
             for gateway in [false, true] {
                 ensure!(
-                    resource(ctx, kind, NAME, gateway).await?.is_none(),
+                    resource(ctx, kind, namespace, gateway).await?.is_none(),
                     "{kind} remains after cleanup"
                 );
             }
@@ -359,14 +419,18 @@ async fn check(ctx: &TestContext, phase: Phase) -> Result<()> {
         // resource remains published to the Gateway.
         return Ok(());
     }
-    check_traffic(ctx, phase).await
+    check_traffic(ctx, phase).await?;
+    if matches!(phase, Phase::Granted | Phase::Revoked) {
+        check_grant(ctx, phase == Phase::Granted).await?;
+    }
+    Ok(())
 }
 
-async fn delete_resource(ctx: &ScenarioCtx, kind: &str, name: &str) -> Result<()> {
+async fn delete_resource(ctx: &ScenarioCtx, kind: &str, namespace: &str, name: &str) -> Result<()> {
     let response = authed(
         &ctx.test_ctx,
         ctx.test_ctx.http_client.delete(format!(
-            "{}/api/v1/namespaced/{kind}/{NS}/{name}",
+            "{}/api/v1/namespaced/{kind}/{namespace}/{name}",
             ctx.controller_url.trim_end_matches('/')
         )),
         false,
@@ -383,13 +447,16 @@ async fn delete_resource(ctx: &ScenarioCtx, kind: &str, name: &str) -> Result<()
 
 async fn cleanup(ctx: &ScenarioCtx) -> Result<()> {
     let mut errors = Vec::new();
-    for (kind, name) in [
-        ("HTTPRoute", NAME),
-        ("EdgionPlugins", NAME),
-        ("LinkSys", NAME),
-        ("Secret", AUTH),
+    for (kind, namespace, name) in [
+        ("HTTPRoute", CONSUMER_NS, NAME),
+        ("EdgionPlugins", CONSUMER_NS, NAME),
+        ("ReferenceGrant", NS, NAME),
+        ("HTTPRoute", NS, NAME),
+        ("EdgionPlugins", NS, NAME),
+        ("LinkSys", NS, NAME),
+        ("Secret", NS, AUTH),
     ] {
-        if let Err(error) = delete_resource(ctx, kind, name).await {
+        if let Err(error) = delete_resource(ctx, kind, namespace, name).await {
             errors.push(format!("{error:#}"));
         }
     }
@@ -409,6 +476,49 @@ async fn apply_unsupported(ctx: &ScenarioCtx) -> Result<()> {
         )))
         .await
         .map_err(anyhow::Error::msg)
+}
+
+fn grant_probe() -> Value {
+    json!({
+        "apiVersion":"edgion.io/v1", "kind":"EdgionPlugins",
+        "metadata":{"name":NAME,"namespace":CONSUMER_NS},
+        "spec":{"requestPlugins":[{"type":"Dsl","config":{
+            "name":"grant-probe","errorPolicy":"deny",
+            "linkSysRefs":[{"namespace":NS,"name":NAME}],
+            "source":format!(r#"let marker = req.header("X-Replacement-Marker")
+let result = redis.set("{NAME}", "edgion:linksys-grant:" + marker, marker, 60000)
+if !result["ok"] {{ return deny(503, "Redis unavailable") }}
+return next()"#)
+        }}]}
+    })
+}
+
+async fn exercise_grant(ctx: &ScenarioCtx) -> Result<()> {
+    let mut route: Value =
+        yaml_serde::from_str(&tokio::fs::read_to_string(ctx.resolve("initial/03_HTTPRoute.yaml")).await?)?;
+    route["metadata"]["namespace"] = json!(CONSUMER_NS);
+    route["spec"]["parentRefs"][0]["namespace"] = json!(NS);
+    route["spec"]["rules"][0]["backendRefs"][0]["namespace"] = json!(NS);
+    route["spec"]["hostnames"] = json!([CONSUMER_HOST]);
+    for value in [grant_probe(), route] {
+        ctx.test_ctx
+            .apply_yaml(&yaml_serde::to_string(&value)?)
+            .await
+            .map_err(anyhow::Error::msg)?;
+    }
+    let grant = yaml_serde::to_string(&json!({
+        "apiVersion":"gateway.networking.k8s.io/v1","kind":"ReferenceGrant",
+        "metadata":{"name":NAME,"namespace":NS},
+        "spec":{"from":[{"group":"edgion.io","kind":"EdgionPlugins","namespace":CONSUMER_NS}],
+                "to":[{"group":"edgion.io","kind":"LinkSys","name":NAME}]}
+    }))?;
+    ctx.wait_phase(SCENARIO, "revoked", TIMEOUT).await?;
+    ctx.test_ctx.apply_yaml(&grant).await.map_err(anyhow::Error::msg)?;
+    ctx.wait_phase(SCENARIO, "granted", TIMEOUT).await?;
+    delete_resource(ctx, "ReferenceGrant", NS, NAME).await?;
+    ctx.wait_phase(SCENARIO, "revoked", TIMEOUT).await?;
+    ctx.test_ctx.apply_yaml(&grant).await.map_err(anyhow::Error::msg)?;
+    ctx.wait_phase(SCENARIO, "granted", TIMEOUT).await
 }
 
 fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
@@ -434,14 +544,15 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             ctx.apply_dir("updates/webhook-v2.yaml").await?;
             ctx.wait_phase(SCENARIO, "webhook_v2", TIMEOUT).await?;
 
-            delete_resource(&ctx, "LinkSys", NAME).await?;
+            delete_resource(&ctx, "LinkSys", NS, NAME).await?;
             ctx.wait_phase(SCENARIO, "deleted", TIMEOUT).await?;
             ctx.apply_dir("updates/redis.yaml").await?;
             ctx.wait_phase(SCENARIO, "redis", TIMEOUT).await?;
+            exercise_grant(&ctx).await?;
 
             // Recreate without awaiting cleanup: a late old-provider task must
             // not remove or republish over the new Webhook generation.
-            delete_resource(&ctx, "LinkSys", NAME).await?;
+            delete_resource(&ctx, "LinkSys", NS, NAME).await?;
             ctx.apply_dir("updates/webhook-v2.yaml").await?;
             ctx.wait_phase(SCENARIO, "webhook_v2", TIMEOUT).await?;
             // Observe repeated fresh traffic after convergence, without another
@@ -501,6 +612,8 @@ mod tests {
 
     #[test]
     fn tracked_fixtures_validate_and_keep_one_replacement_key() {
+        let probe: EdgionPlugins = serde_json::from_value(super::grant_probe()).unwrap();
+        assert!(probe.validate_plugins().is_empty());
         for (source, provider) in [
             (fixture!("initial/01_LinkSys.yaml"), "webhook"),
             (fixture!("updates/redis.yaml"), "redis"),

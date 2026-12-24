@@ -178,7 +178,7 @@ fn undecodable_entries_do_not_claim_aliases_or_dye_headers() {
     let valid = json!({"requestPlugins": [
         {"type":"RateLimitLocal","alias":"local","config":{"rate":50,"onLimitExceeded":"Continue"}},
         {"type":"RateLimitRedis","conditions":{"run":{"allOf":[{"type":"rateLimitExceeded","pluginAlias":"local"}]}},
-         "config":{"redisRef":"apps/cache","quotas":[{"name":"default","key":[],"policies":[{"rate":1,"interval":"1h"}]}]}},
+         "config":{"redisRef":"default/cache","quotas":[{"name":"default","key":[],"policies":[{"rate":1,"interval":"1h"}]}]}},
         {"type":"Canary","config":{"enable":true,"activeProfile":"stable","profiles":{"stable":{"name":"app"}},"onInvalid":"fallback"},
          "dye":{"response":[{"name":"X-Dye","on":["success"]}]}}
     ]});
@@ -3096,7 +3096,7 @@ async fn waf_selection_only_update_keeps_sources_and_in_flight_filter_behavior()
 fn fixed_link_sys_resource(kind: &str, response: bool) -> EdgionPlugins {
     let config = match kind {
         "Dsl" => {
-            serde_json::json!({"name":"program","source":"return next()","linkSysRefs":[{"namespace":"raw/ns","name":"redis_alias"}]})
+            serde_json::json!({"name":"program","source":"return next()","linkSysRefs":[{"namespace":"apps","name":"redis_alias"}]})
         }
         "RateLimitRedis" => {
             serde_json::json!({"redisRef":"apps/cache","quotas":[{"name":"default","key":[],"policies":[{"rate":100,"interval":"1s"}]}]})
@@ -3135,6 +3135,9 @@ async fn fixed_link_sys_actual_sources_gate_all_factories_but_preserve_masks() {
         assert!(valid.is_activatable, "{kind}/{response}: {:?}", valid.preparse_errors);
         let mut native = owner.clone();
         native.metadata.namespace = None;
+        use edgion_resources::refs::link_sys_grants::LinkSysConsumer;
+        assert!(!compile_plugins(&native).is_activatable);
+        native.bind_link_sys_grants(|_| true);
         assert!(
             compile_plugins(&native).is_activatable,
             "omitted native namespace: {kind}"
@@ -3182,6 +3185,7 @@ async fn fixed_link_sys_actual_sources_gate_all_factories_but_preserve_masks() {
 
 #[tokio::test]
 async fn fixed_link_sys_target_grammars_remain_consumer_specific() {
+    use edgion_resources::refs::link_sys_grants::LinkSysConsumer;
     for kind in ["RateLimitRedis", "GraphqlRateLimit", "WebhookKeyGet", "AiProxy"] {
         let mut owner = fixed_link_sys_resource(kind, false);
         let entry = &mut owner.spec.request_plugins.as_mut().unwrap()[0].plugin;
@@ -3193,6 +3197,7 @@ async fn fixed_link_sys_target_grammars_remain_consumer_specific() {
             _ => unreachable!(),
         };
         *key = "ns_name/cache_key".into();
+        owner.bind_link_sys_grants(|_| true);
         assert!(compile_plugins(&owner).is_activatable, "underscore {kind}");
         let mut value = serde_json::to_value(&owner).unwrap();
         let config = &mut value["spec"]["requestPlugins"][0]["config"];
@@ -3203,14 +3208,101 @@ async fn fixed_link_sys_target_grammars_remain_consumer_specific() {
         } else {
             config["redisRef"] = serde_json::json!("café/cache");
         }
-        let unicode: EdgionPlugins = serde_json::from_value(value).unwrap();
+        let mut unicode: EdgionPlugins = serde_json::from_value(value).unwrap();
+        unicode.bind_link_sys_grants(|_| true);
         assert_eq!(compile_plugins(&unicode).is_activatable, kind != "AiProxy", "{kind}");
     }
     for response in [false, true] {
-        assert!(
-            compile_plugins(&fixed_link_sys_resource("Dsl", response)).is_activatable,
-            "DSL namespace grammar stays unrestricted"
+        let mut value = serde_json::to_value(fixed_link_sys_resource("Dsl", response)).unwrap();
+        let stage = if response {
+            "asyncResponsePlugins"
+        } else {
+            "requestPlugins"
+        };
+        value["spec"][stage][0]["config"]["linkSysRefs"][0]["namespace"] = serde_json::json!("raw/ns");
+        let mut malformed: EdgionPlugins = serde_json::from_value(value).unwrap();
+        malformed.bind_link_sys_grants(|_| panic!("ambiguous target cannot be authorized"));
+        assert!(!compile_plugins(&malformed).is_activatable);
+    }
+}
+
+#[tokio::test]
+async fn fixed_link_sys_grant_revocation_replaces_dsl_in_both_stages() {
+    use edgion_resources::refs::link_sys_grants::LinkSysConsumer;
+    for response in [false, true] {
+        let mut owner = fixed_link_sys_resource("Dsl", response);
+        owner.metadata.namespace = Some("consumer".into());
+        owner.bind_link_sys_grants(|_| true);
+        let allowed = compile_source(&owner);
+        assert!(allowed.is_activatable);
+        owner.bind_link_sys_grants(|_| false);
+        let revoked = compile_source(&owner);
+        assert!(!revoked.is_activatable);
+        assert!(!revoked.can_retain_previous(&allowed));
+
+        // Removing the reference also removes its requeue edge. A later script
+        // error cannot keep the old authorized runtime alive indefinitely.
+        let plugin = if response {
+            &mut owner.spec.upstream_response_plugins.as_mut().unwrap()[0].plugin
+        } else {
+            &mut owner.spec.request_plugins.as_mut().unwrap()[0].plugin
+        };
+        let EdgionPlugin::Dsl(config) = plugin else {
+            unreachable!()
+        };
+        config.linksys_refs.clear();
+        config.source = Some("invalid @@@".into());
+        owner.bind_link_sys_grants(|_| unreachable!());
+        let removed = compile_source(&owner);
+        assert!(removed.retain_previous_on_invalid_update);
+        assert!(!removed.can_retain_previous(&allowed));
+    }
+}
+
+#[tokio::test]
+async fn fixed_link_sys_local_dsl_alias_errors_keep_diagnostics_and_previous_runtime() {
+    use edgion_resources::refs::link_sys_grants::LinkSysConsumer;
+    for response in [false, true] {
+        let owner = fixed_link_sys_resource("Dsl", response);
+        let store = PluginStore::new();
+        let key = "apps/fixed-links".to_string();
+        let update = |resource: &EdgionPlugins| {
+            store.apply_delta(
+                HashMap::new(),
+                HashMap::from([(key.clone(), compile_source(resource))]),
+                &HashSet::new(),
+            );
+        };
+        store.apply_delta(
+            HashMap::from([(key.clone(), compile_source(&owner))]),
+            HashMap::new(),
+            &HashSet::new(),
         );
+        for source in ["return next()", "invalid @@@"] {
+            let mut edit = owner.clone();
+            let plugin = if response {
+                &mut edit.spec.upstream_response_plugins.as_mut().unwrap()[0].plugin
+            } else {
+                &mut edit.spec.request_plugins.as_mut().unwrap()[0].plugin
+            };
+            let EdgionPlugin::Dsl(config) = plugin else {
+                unreachable!()
+            };
+            config.linksys_refs[0].name = "Cache".into();
+            config.source = Some(source.into());
+            edit.bind_link_sys_grants(|_| unreachable!());
+            let invalid = compile_source(&edit);
+            assert!(!invalid.is_activatable);
+            update(&edit);
+            assert!(
+                store.scope().http(&key).unwrap().is_activatable,
+                "{:?}",
+                invalid.preparse_errors
+            );
+            assert_eq!(invalid.preparse_errors, edit.validate_plugins());
+            update(&owner);
+            assert!(store.scope().http(&key).unwrap().is_activatable);
+        }
     }
 }
 

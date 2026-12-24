@@ -49,7 +49,7 @@
           "errorPolicy": "deny",
           "linkSysRefs": [
             {
-              "namespace": "default",
+              "namespace": "edgion-default",
               "name": "redis-test"
             }
           ]

@@ -500,7 +500,7 @@ impl AiTokenQuotaConfig {
     }
 
     fn validation_error(&self) -> Option<String> {
-        if !valid_redis_ref(&self.redis_ref) {
+        if !crate::refs::link_sys_grants::valid_ascii_key(&self.redis_ref) {
             return Some("tokenQuota.redisRef must use namespace/name form".to_string());
         }
         if self.key.len() > 8 {
@@ -584,23 +584,6 @@ impl AiTokenQuotaConfig {
         }
         None
     }
-}
-
-fn valid_redis_ref(value: &str) -> bool {
-    let mut parts = value.split('/');
-    let Some(namespace) = parts.next() else {
-        return false;
-    };
-    let Some(name) = parts.next() else {
-        return false;
-    };
-    parts.next().is_none()
-        && !namespace.is_empty()
-        && !name.is_empty()
-        && [namespace, name].iter().all(|part| {
-            part.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        })
 }
 
 #[cfg(test)]

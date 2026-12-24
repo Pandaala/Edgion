@@ -38,6 +38,11 @@ pub const KUBE_DNS_LABEL_PATTERN: &str = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$";
 )]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EdgionBackendSpec {
+    /// Controller decisions for cross-namespace LinkSys targets in this generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub link_sys_grants: Option<Box<crate::refs::link_sys_grants::LinkSysGrants>>,
+
     /// Controller-computed status for this deployment, transported to the Gateway.
     /// Never supplied by operators or used as the persisted status history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -675,7 +680,7 @@ impl AiCredentialPool {
                 errors
                     .push("credentialPool.redisRef must be absent when no credential limit is configured".to_string());
             }
-            (_, Some(redis_ref)) if !valid_redis_ref(redis_ref) => {
+            (_, Some(redis_ref)) if !crate::refs::link_sys_grants::valid_ascii_key(redis_ref) => {
                 errors.push("credentialPool.redisRef must use namespace/name form".to_string());
             }
             _ => {}
@@ -727,19 +732,6 @@ fn secret_ref_validation_errors(secret_ref: &SecretObjectReference, field: &str)
         errors.push(format!("{field}.namespace must be a valid Kubernetes namespace"));
     }
     errors
-}
-
-fn valid_redis_ref(value: &str) -> bool {
-    let mut parts = value.split('/');
-    let (Some(namespace), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
-        return false;
-    };
-    !namespace.is_empty()
-        && !name.is_empty()
-        && [namespace, name].iter().all(|part| {
-            part.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        })
 }
 
 #[cfg(test)]
