@@ -39,9 +39,16 @@ policy below are Edgion choices.
   including zero. Use this when the Controller cannot reach the public endpoint.
 - Both paths observe cancellation. Each activation rechecks the
   [attempt fence](acme-scheduler-fencing-recovery.md) and exclusive expiry.
-  Probe and activation failures attempt the same guarded cleanup as order
-  completion. A retired attempt cannot clear a successor's tokens.
-  A failed self-check still consumes the reserved local attempt.
+  Failures before the first activation request attempt guarded cleanup.
+  If activation fails after any notification may have reached the CA, leave
+  the published response set in place. The CA can still be validating an
+  earlier domain or a request whose response was lost. Gateway expiry and
+  serving authority still apply, and a successor can replace the set.
+  Order completion uses guarded cleanup. A retired attempt cannot clear a
+  successor's tokens. A failed self-check still consumes the reserved attempt.
+- Fixing an invalid delay must allow the new generation to issue. The scheduler
+  uses current-generation conditions for eligibility, so the preceding
+  generation's validation message in `lastFailureReason` cannot block recovery.
 
 ## Alternatives and limits
 
@@ -55,8 +62,12 @@ provides no challenge acknowledgment.
 Controller ACME unit tests passed with simulated time, HTTP responses and an
 in-memory Kubernetes transport. They cover delayed multi-domain readiness,
 exact streaming comparison, unsafe targets, timeout, delay, cancellation,
-expiry and cleanup without activation. The CRD coverage guard passed for the
-optional field and its duration pattern. No live CA or cluster was used.
+expiry and cleanup without activation. Service regressions exercise the
+persisted validation failure followed by a corrected generation. The simulated
+CA covers a lost first notification response and failure after an earlier
+notification was acknowledged.
+The CRD coverage guard passed for the optional field and its duration pattern.
+No live CA or cluster was used.
 Revisit when changing token lifetime, egress policy, activation, serving
 ownership or the handling of failed reservations.
 

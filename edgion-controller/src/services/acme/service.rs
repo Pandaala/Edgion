@@ -40,7 +40,7 @@ use uuid::Uuid;
 
 use zeroize::Zeroizing;
 
-use super::acme_client::{AcmeCertificateResult, AcmeClient, AcmeOperationGuard};
+use super::acme_client::{AcmeCertificateResult, AcmeClient, AcmeOperationGuard, Http01ActivationInFlight};
 use super::readiness::{wait_for_readiness, ChallengeGuard};
 use super::secret_io::{
     account_credentials_from_json, create_account_secret, extract_account_json_string,
@@ -805,10 +805,6 @@ async fn check_resource(
         );
         return CheckOutcome::Idle;
     }
-    if failure.is_some_and(|reason| reason.starts_with("EdgionAcme:")) {
-        return CheckOutcome::Idle;
-    }
-
     let attempts_used = attempts_used.saturating_add(1);
     let checkpoint = AcmeSchedulerStatus {
         observed_generation: resource_generation,
@@ -1409,8 +1405,8 @@ async fn execute_http01_flow(
     with_http01_challenges(attempt, api, name, &challenges, &guard, issue).await
 }
 
-/// Only poll the CA operation after readiness. All post-publication errors
-/// pass through the same fenced cleanup, including self-check failures.
+/// Only poll the CA operation after readiness. Keep responses available if
+/// activation fails while the CA may already be validating a challenge.
 async fn with_http01_challenges(
     attempt: &AcmeAttempt,
     api: &Api<EdgionAcme>,
@@ -1446,9 +1442,16 @@ async fn with_http01_challenges(
     if cert_result.is_ok() {
         attempt.certificate_issued.store(true, Ordering::Release);
     }
+    let cert_result = cert_result.context("Failed to complete HTTP-01 ACME order");
 
-    // Attempt cleanup on success or failure, but never clear a successor's tokens.
-    // Rejected cleanup leaves old tokens subject to their expiry (up to 600s).
+    // An incomplete activation can still have a CA request in flight. The
+    // published tokens retain their original expiry and serving authority.
+    if cert_result
+        .as_ref()
+        .is_err_and(|error| error.is::<Http01ActivationInFlight>())
+    {
+        return cert_result;
+    }
     if let Err(e) = patch_active_challenges(api, attempt, name, None).await {
         tracing::warn!(
             component = "acme_service",
@@ -1458,7 +1461,7 @@ async fn with_http01_challenges(
         );
     }
 
-    cert_result.context("Failed to complete HTTP-01 ACME order")
+    cert_result
 }
 
 /// Fetch the EAB HMAC key from `external_account_binding.key_secret_ref`.

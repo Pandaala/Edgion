@@ -46,6 +46,10 @@ pub struct AcmeCertificateResult {
     pub private_key_pem: Zeroizing<String>,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("HTTP-01 activation may have reached the ACME server")]
+pub(super) struct Http01ActivationInFlight;
+
 /// Pending HTTP-01 challenge information
 pub struct PendingHttpChallenge {
     /// The domain being validated
@@ -238,37 +242,47 @@ impl AcmeClient {
         ctx: &mut Http01OrderContext,
         guard: &impl AcmeOperationGuard,
     ) -> Result<()> {
-        let mut auths = ctx.order.authorizations();
+        let mut notification_started = false;
+        let result = async {
+            let mut auths = ctx.order.authorizations();
 
-        while let Some(auth_result) = auths.next().await {
-            let mut auth = auth_result.context("Failed to get authorization")?;
+            while let Some(auth_result) = auths.next().await {
+                let mut auth = auth_result.context("Failed to get authorization")?;
 
-            if auth.status == AuthorizationStatus::Valid {
-                continue;
-            }
-
-            let domain = auth.identifier().to_string();
-
-            let mut challenge = auth
-                .challenge(ChallengeType::Http01)
-                .ok_or_else(|| anyhow::anyhow!("No HTTP-01 challenge for {}", &domain))?;
-
-            guard.check("activate HTTP-01 challenge").await?;
-            let set_ready = challenge.set_ready();
-            tokio::select! {
-                result = set_ready => {
-                    result.context(format!("Failed to set HTTP-01 challenge ready for {}", &domain))?;
+                if auth.status == AuthorizationStatus::Valid {
+                    continue;
                 }
-                _ = guard.cancelled() => anyhow::bail!("HTTP-01 challenge activation was cancelled"),
+
+                let domain = auth.identifier().to_string();
+
+                let mut challenge = auth
+                    .challenge(ChallengeType::Http01)
+                    .ok_or_else(|| anyhow::anyhow!("No HTTP-01 challenge for {}", &domain))?;
+
+                guard.check("activate HTTP-01 challenge").await?;
+                // The CA can act on the notification even if the response is lost.
+                notification_started = true;
+                let set_ready = challenge.set_ready();
+                tokio::select! {
+                    result = set_ready => {
+                        result.with_context(|| format!("Failed to set HTTP-01 challenge ready for {domain}"))?;
+                    }
+                    _ = guard.cancelled() => anyhow::bail!("HTTP-01 challenge activation was cancelled"),
+                }
+
+                tracing::debug!(
+                    domain = %domain,
+                    "Notified ACME server: HTTP-01 challenge ready"
+                );
             }
-
-            tracing::debug!(
-                domain = %domain,
-                "Notified ACME server: HTTP-01 challenge ready"
-            );
+            Ok(())
         }
-
-        Ok(())
+        .await;
+        if notification_started {
+            result.context(Http01ActivationInFlight)
+        } else {
+            result
+        }
     }
 
     /// Phase 3: Complete an HTTP-01 order after challenges have been validated.
@@ -352,3 +366,7 @@ fn generate_csr(domains: &[String], key_type: &AcmeKeyType) -> Result<(String, V
 
     Ok((private_key_pem, csr_der))
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/services/acme/acme_client_test.rs"]
+mod tests;

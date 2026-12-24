@@ -528,6 +528,94 @@ async fn resource_notification_preserves_issued_certificate_but_cancels_preissua
 }
 
 #[tokio::test]
+async fn corrected_http01_wait_can_schedule_with_persisted_validation_error() {
+    use crate::conf_mgr::sync_runtime::resource_processor::{handlers::EdgionAcmeHandler, WorkItemResult};
+    use edgion_resources::resources::edgion_acme::AcmeChallenge;
+
+    let _lock = ACME_TEST_MUTEX.lock().await;
+    let capture = NotificationCapture::install();
+    let runtime = Arc::new(ControllerRuntime::default());
+    publish_test_gateway(&runtime, test_gateway());
+    let processor = Arc::new(ResourceProcessor::<EdgionAcme>::new(
+        "EdgionAcme",
+        8,
+        Arc::new(EdgionAcmeHandler::new()),
+        runtime.clone(),
+    ));
+    runtime.processor_registry.register(processor.clone());
+
+    let mut acme = test_acme();
+    let patches = Arc::new(Mutex::new(Vec::new()));
+    for (generation, delay, accepted) in [(1, "10m", "False"), (2, "5s", "True")] {
+        acme.metadata.generation = Some(generation);
+        acme.metadata.resource_version = Some(generation.to_string());
+        let AcmeChallenge::Http01 {
+            wait_instead_of_self_check,
+            ..
+        } = &mut acme.spec.challenge;
+        *wait_instead_of_self_check = Some(delay.into());
+        let WorkItemResult::Processed {
+            persisted_status: Some(status),
+            ..
+        } = processor.on_init_apply(acme.clone(), None).await
+        else {
+            panic!("processor must produce a Kubernetes status payload");
+        };
+        acme.status = Some(serde_json::from_value::<EdgionAcmeStatus>(status).unwrap());
+        let status = acme.status.as_ref().unwrap();
+        let condition = status.conditions.iter().find(|c| c.type_ == "Accepted").unwrap();
+        assert_eq!(condition.observed_generation, Some(generation));
+        assert_eq!(condition.status, accepted);
+        assert!(status
+            .last_failure_reason
+            .as_deref()
+            .unwrap()
+            .contains("10m challenge lifetime"));
+
+        let source = json!(acme);
+        let recorded = patches.clone();
+        let client = Client::new(
+            service_fn(move |request: http::Request<Body>| {
+                let source = source.clone();
+                let recorded = recorded.clone();
+                async move {
+                    if request.method() == http::Method::PATCH {
+                        let patch: serde_json::Value =
+                            serde_json::from_slice(&request.into_body().collect_bytes().await.unwrap()).unwrap();
+                        recorded.lock().push(patch);
+                    }
+                    Ok::<_, Infallible>(test_api_response(200, source))
+                }
+            }),
+            "default",
+        );
+        for trigger in [TriggerKind::Resource, TriggerKind::Admin, TriggerKind::Startup] {
+            let outcome = check_resource(
+                client.clone(),
+                runtime.clone(),
+                None,
+                capture.generation,
+                CancellationToken::new(),
+                "default/test",
+                trigger,
+            )
+            .await;
+            if generation == 1 {
+                assert!(matches!(outcome, CheckOutcome::Idle), "{trigger:?} should be blocked");
+            } else {
+                assert!(matches!(outcome, CheckOutcome::Start(_)), "{trigger:?} should start");
+            }
+        }
+        let patches = patches.lock();
+        assert_eq!(patches.len(), if generation == 1 { 0 } else { 3 });
+        for patch in patches.iter() {
+            assert_eq!(patch["status"]["scheduler"]["observedGeneration"], generation);
+            assert_eq!(patch["status"]["scheduler"]["attemptsUsed"], 1);
+        }
+    }
+}
+
+#[tokio::test]
 async fn exhausted_interrupted_attempt_recovers_failed_without_reservation() {
     let _lock = ACME_TEST_MUTEX.lock().await;
     let capture = NotificationCapture::install();
@@ -758,6 +846,156 @@ async fn http01_readiness_failure_clears_published_challenges_without_activation
     assert!(!reason.contains("test-token") && !reason.contains("test-authorization"));
     assert_eq!(*writes.lock(), [json!(challenges), json!([])]);
     assert!(!attempt.certificate_issued.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn incomplete_http01_activation_keeps_challenges_available_for_the_ca() {
+    struct TestCa {
+        notifications: Arc<Mutex<Vec<String>>>,
+        reset_on: &'static str,
+    }
+
+    fn challenge(name: &str, status: &str) -> serde_json::Value {
+        json!({
+            "type": "http-01",
+            "url": format!("https://ca.example/challenge/{name}"),
+            "token": format!("token-{name}"),
+            "status": status,
+        })
+    }
+
+    impl instant_acme::HttpClient for TestCa {
+        fn request(
+            &self,
+            request: http::Request<instant_acme::BodyWrapper<bytes::Bytes>>,
+        ) -> Pin<Box<dyn Future<Output = Result<instant_acme::BytesResponse, instant_acme::Error>> + Send>> {
+            let notifications = self.notifications.clone();
+            let reset_on = self.reset_on;
+            Box::pin(async move {
+                let path = request.uri().path();
+                let (location, body) = match path {
+                    "/directory" => (
+                        None,
+                        json!({
+                            "newNonce": "https://ca.example/nonce",
+                            "newAccount": "https://ca.example/new-account",
+                            "newOrder": "https://ca.example/new-order",
+                        }),
+                    ),
+                    "/nonce" => (None, json!(null)),
+                    "/new-account" => (Some("https://ca.example/account"), json!({})),
+                    "/new-order" => (
+                        Some("https://ca.example/order"),
+                        json!({
+                            "status": "pending",
+                            "authorizations": ["https://ca.example/auth/a", "https://ca.example/auth/b"],
+                            "finalize": "https://ca.example/finalize",
+                        }),
+                    ),
+                    "/auth/a" | "/auth/b" => {
+                        let name = path.rsplit('/').next().unwrap();
+                        (
+                            None,
+                            json!({
+                                "identifier": {"type": "dns", "value": format!("{name}.example.com")},
+                                "status": "pending",
+                                "challenges": [challenge(name, "pending")],
+                            }),
+                        )
+                    }
+                    "/challenge/a" | "/challenge/b" => {
+                        let name = path.rsplit('/').next().unwrap();
+                        notifications.lock().push(name.into());
+                        if name == reset_on {
+                            return Err(instant_acme::Error::Other(Box::new(std::io::Error::new(
+                                std::io::ErrorKind::ConnectionReset,
+                                "test CA connection reset",
+                            ))));
+                        }
+                        (None, challenge(name, "processing"))
+                    }
+                    _ => panic!("unexpected CA request {path}"),
+                };
+                let mut response = test_api_response(200, body);
+                response
+                    .headers_mut()
+                    .insert("replay-nonce", "test-nonce".parse().unwrap());
+                if let Some(location) = location {
+                    response
+                        .headers_mut()
+                        .insert(http::header::LOCATION, location.parse().unwrap());
+                }
+                Ok(response.into())
+            })
+        }
+    }
+
+    let _lock = ACME_TEST_MUTEX.lock().await;
+    let capture = NotificationCapture::install();
+    let mut acme = test_acme();
+    acme.spec.domains = vec!["a.example.com".into(), "b.example.com".into()];
+    let edgion_resources::resources::edgion_acme::AcmeChallenge::Http01 {
+        wait_instead_of_self_check,
+        ..
+    } = &mut acme.spec.challenge;
+    *wait_instead_of_self_check = Some("0s".into());
+    acme.metadata.resource_version = Some("10".into());
+    let runtime = eligibility_runtime(&mut acme.clone());
+    let source = json!(acme);
+    let published = Arc::new(Mutex::new(Vec::<ActiveHttpChallenge>::new()));
+    let recorded = published.clone();
+    let client = Client::new(
+        service_fn(move |request: http::Request<Body>| {
+            let source = source.clone();
+            let recorded = recorded.clone();
+            async move {
+                if request.method() == http::Method::PATCH {
+                    let patch: serde_json::Value =
+                        serde_json::from_slice(&request.into_body().collect_bytes().await.unwrap()).unwrap();
+                    *recorded.lock() = serde_json::from_value(patch["status"]["activeChallenges"].clone()).unwrap();
+                }
+                Ok::<_, Infallible>(test_api_response(200, source))
+            }
+        }),
+        "default",
+    );
+    let api = Api::namespaced(client.clone(), "default");
+    for (reset_on, expected_notifications) in [("a", &["a"][..]), ("b", &["a", "b"][..])] {
+        published.lock().clear();
+        let notifications = Arc::new(Mutex::new(Vec::new()));
+        let (account, _) = instant_acme::Account::builder_with_http(Box::new(TestCa {
+            notifications: notifications.clone(),
+            reset_on,
+        }))
+        .create(
+            &instant_acme::NewAccount {
+                contact: &[],
+                terms_of_service_agreed: true,
+                only_return_existing: false,
+            },
+            "https://ca.example/directory".into(),
+            None,
+        )
+        .await
+        .unwrap();
+        let attempt = test_attempt(client.clone(), acme.clone(), runtime.clone(), capture.generation);
+        let error = execute_http01_flow(&attempt, &api, "test", &AcmeClient::from_account(account), &acme)
+            .await
+            .err()
+            .expect("CA notification must fail");
+        let reason = format!("{error:#}");
+        assert!(reason.contains("test CA connection reset"), "{reason}");
+        assert_eq!(notifications.lock().as_slice(), expected_notifications);
+        let published = published.lock();
+        let first = published
+            .iter()
+            .find(|challenge| challenge.domain == "a.example.com")
+            .expect("the CA can still request the first challenge after a notification response is lost");
+        assert_eq!(first.token, "token-a");
+        assert!(first.key_authorization.starts_with("token-a."));
+        assert!(first.expire_at > SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs());
+        assert!(!attempt.certificate_issued.load(Ordering::Acquire));
+    }
 }
 
 #[tokio::test]
