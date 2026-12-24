@@ -109,6 +109,34 @@ Without evidence of an issued certificate for the target, recovery marks an
 interrupted fifth attempt as `Failed`. A failed terminal write schedules another
 control-plane check without reserving a sixth attempt.
 
+### Scheduling a Ready certificate
+
+`ctrl-svc-04` corrected repeated orders for certificates shorter than the old
+720-hour default. In `service.rs`, `parse_cert_info` reads the leaf validity.
+Lifecycle SSA persists both `certificateNotBefore` and `certificateNotAfter`
+across failures. Publication and Ready recovery use the same `renewal_time`.
+The lead is one third of the actual lifetime, raised by an optional
+`spec.renewal.renewBefore` minimum only if it fits strictly inside both the
+lifetime and the time remaining at publication. A delayed publication already
+inside the default window uses one third of the remaining span at publication
+before applying any usable minimum.
+Never recompute that span from the current clock on every check.
+
+Missing or invalid start times fall back to a valid `lastRenewalTime`.
+Without either start, Ready recovery initiates renewal. Both scheduling paths
+limit positive check intervals to the time until a future deadline. A zero
+interval falls back to five minutes. An already due deadline after publication
+uses at most five minutes to prevent a zero-delay order loop. Ready checks
+that are due still proceed immediately. Revisit when adding
+[CA-directed renewal](../../../../tasks/todo/acme-renewal-information.md)
+or changing lifecycle status ownership or the CRD defaults.
+
+For `ctrl-svc-04`, the Controller ACME selection passed 74 tests and the
+resources ACME selection passed 20. The CRD coverage script also passed.
+The scheduling cases exercise a 6-hour deadline, a 21-day certificate with
+a 14-day minimum, delayed publication, oversized minima and recovery with
+missing timestamps. These are local checks without a live CA or API server.
+
 ### Renewal after repeated failures
 
 `ctrl-svc-02` corrected a shared five-attempt cutoff. The fifth failure used

@@ -144,9 +144,13 @@ spec:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `renewal.renewBefore` | Duration | `720h` | Renew this far before expiry (720h = 30 days) |
-| `renewal.checkInterval` | Duration | `24h` | Interval between renewal checks |
+| `renewal.renewBefore` | Duration | Unset | Optional minimum lead time before expiry |
+| `renewal.checkInterval` | Duration | `24h` | Maximum wait between checks, shortened to reach the renewal time. Zero falls back to 5 minutes. |
 | `renewal.failBackoff` | Duration | `5m` | Base retry delay. Each consecutive failure multiplies the delay by four. |
+
+By default, renewal starts when one third of the issued certificate's lifetime remains. Set `spec.renewal.renewBefore: 336h` to allow at least 14 days for renewal. A 21-day certificate then renews after 7 days, while a 90-day certificate still renews after 60 days. If the minimum covers the entire lifetime or the time remaining at publication, the Controller ignores it to avoid immediate reissuance. A 6-day certificate therefore renews after 4 days.
+
+Apply the updated CRD before upgrading the Controller. Remove any stored `renewBefore: 720h` to use the automatic policy without a minimum.
 
 First issuance allows five attempts per spec generation. The default delays between attempts are 5 minutes, 20 minutes, 80 minutes and 5 hours 20 minutes.
 
@@ -278,7 +282,7 @@ spec:
 
 After fixing DNS or network problems, use the Admin API to request an immediate check of issuance or renewal eligibility. Before the next attempt, an Admin trigger resets the current spec generation's persisted retry budget and bypasses an existing failure backoff. A metadata-only annotation (including `edgion.io/trigger`) is not an issuance command and does not reset the budget; changing the spec starts a new generation.
 
-Admin triggers still require valid resource configuration and authorized HTTP-01 listener attachments. A certificate in `Ready` outside the `renewal.renewBefore` window is not forcibly reissued. A successful response means only that the request was queued; inspect `status.phase` and `status.lastFailureReason` for the outcome.
+Admin triggers still require valid resource configuration and authorized HTTP-01 listener attachments. A certificate in `Ready` outside the calculated renewal window is not forcibly reissued. A successful response means only that the request was queued; inspect `status.phase` and `status.lastFailureReason` for the outcome.
 
 ### Admin API
 
@@ -323,7 +327,7 @@ If the ACME service is not running on the contacted replica (for example one tha
 
 ### Useful status fields
 
-- `status.certificateSerial`, `status.certificateNotAfter` — serial and expiry (RFC 3339) of the current certificate
+- `status.certificateSerial`, `status.certificateNotBefore`, `status.certificateNotAfter` — serial number and RFC 3339 validity bounds of the current certificate
 - `status.lastFailureReason`, `status.lastFailureTime` — most recent failure detail
 - `status.secretName`, `status.edgionTlsName` — the Secret and EdgionTls in use
 - `status.accountUri` — the registered ACME account URI

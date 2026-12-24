@@ -107,12 +107,13 @@ impl ProcessorHandler<EdgionAcme> for EdgionAcmeHandler {
         }
         let renewal = &acme.spec.renewal;
         let duration_fields = [
-            ("renewal.renewBefore", &renewal.renew_before),
-            ("renewal.checkInterval", &renewal.check_interval),
-            ("renewal.failBackoff", &renewal.fail_backoff),
+            ("renewal.renewBefore", renewal.renew_before.as_deref()),
+            ("renewal.checkInterval", Some(renewal.check_interval.as_str())),
+            ("renewal.failBackoff", Some(renewal.fail_backoff.as_str())),
         ];
 
         for (field, value) in duration_fields {
+            let Some(value) = value else { continue };
             if parse_duration(value).is_err() {
                 errors.push(format!(
                     "EdgionAcme: {field} must be a valid GEP-2257 duration (e.g. \"30s\", \"24h\"), got '{value}'"

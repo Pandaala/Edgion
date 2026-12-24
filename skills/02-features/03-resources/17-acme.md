@@ -33,7 +33,7 @@ spec:
       namespace: default
 
   renewal:
-    renewBefore: 720h                                          # Renew this far before expiration (720h = 30 days)
+    # renewBefore: 336h                                        # Optional 14-day minimum lead
     checkInterval: 24h                                         # Renewal check interval (GEP-2257 duration)
     failBackoff: 5m                                            # Backoff after failure (GEP-2257 duration)
 
@@ -106,7 +106,7 @@ Only selected `HTTP` listeners may serve the token. If both `sectionName` and
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `renewBefore` | `String` | `"720h"` | Lead time before expiration to trigger renewal (720h = 30 days) |
+| `renewBefore` | `String` | Unset | Optional minimum lead. Use the greater of one third of actual lifetime and this minimum. Ignore a minimum covering the lifetime or remaining time at publication. |
 | `checkInterval` | `String` | `"24h"` | Renewal check interval (GEP-2257 duration) |
 | `failBackoff` | `String` | `"5m"` | Backoff after failure (GEP-2257 duration) |
 
@@ -142,8 +142,9 @@ the previous Ready phase in place until the renewal window.
 status:
   phase: Ready                                     # Pending | Issuing | Ready | Renewing | Failed
   certificateSerial: "1234567890"
+  certificateNotBefore: "2026-03-22T00:00:00Z"     # Validity start
   certificateNotAfter: "2026-06-20T00:00:00Z"      # Expiration time
-  lastRenewalTime: "2026-03-20T12:00:00Z"
+  lastRenewalTime: "2026-03-22T00:00:00Z"
   lastFailureReason: ""
   lastFailureTime: ""
   secretName: "my-acme-cert"

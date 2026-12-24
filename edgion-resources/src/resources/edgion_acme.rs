@@ -70,11 +70,10 @@ pub enum AcmeKeyType {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AcmeRenewalConfig {
-    /// Lead time before certificate expiry to trigger renewal
-    /// (GEP-2257 duration, default: "720h" = 30 days)
-    #[serde(default = "default_renew_before")]
+    /// Optional minimum renewal lead time. Defaults to one third of the actual lifetime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(pattern(crate::duration::GEP2257_PATTERN))]
-    pub renew_before: String,
+    pub renew_before: Option<String>,
 
     /// Interval between renewal checks (GEP-2257 duration, default: "24h")
     #[serde(default = "default_check_interval")]
@@ -90,15 +89,11 @@ pub struct AcmeRenewalConfig {
 impl Default for AcmeRenewalConfig {
     fn default() -> Self {
         Self {
-            renew_before: default_renew_before(),
+            renew_before: None,
             check_interval: default_check_interval(),
             fail_backoff: default_fail_backoff(),
         }
     }
-}
-
-fn default_renew_before() -> String {
-    "720h".to_string()
 }
 
 fn default_check_interval() -> String {
@@ -317,6 +312,10 @@ pub struct EdgionAcmeStatus {
     /// Certificate serial number (if issued)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub certificate_serial: Option<String>,
+
+    /// Certificate validity start (RFC 3339 format)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certificate_not_before: Option<String>,
 
     /// Certificate expiry time (RFC 3339 format)
     #[serde(skip_serializing_if = "Option::is_none")]

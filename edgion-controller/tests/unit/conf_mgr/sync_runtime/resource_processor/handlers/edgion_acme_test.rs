@@ -919,7 +919,7 @@ async fn test_validate_rejects_invalid_gep2257_durations() {
     }
 
     // Bare integers (the pre-GEP-2257 form) must be rejected on every duration field.
-    acme.spec.renewal.renew_before = "30".to_string();
+    acme.spec.renewal.renew_before = Some("30".to_string());
     acme.spec.renewal.check_interval = "86400".to_string();
     acme.spec.renewal.fail_backoff = "bogus".to_string();
     let errors = handler.validate(&acme, &ctx);

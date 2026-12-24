@@ -760,13 +760,17 @@ async fn check_resource(
     let expiry = status
         .and_then(|status| status.certificate_not_after.as_deref())
         .and_then(|value| value.parse::<DateTime<Utc>>().ok());
-    if matches!(phase, AcmeCertPhase::Ready) && expiry.is_some_and(|expiry| !needs_renewal(&attempt.acme, expiry)) {
-        let delay = spec_duration_or(
-            &attempt.acme.spec.renewal.check_interval,
-            "checkInterval",
-            Duration::from_secs(86400),
+    if let (AcmeCertPhase::Ready, Some(status), Some(expiry)) = (phase, status, expiry) {
+        let renew_at = renewal_time(
+            &attempt.acme,
+            status.certificate_not_before.as_deref(),
+            status.last_renewal_time.as_deref(),
+            expiry,
         );
-        return CheckOutcome::Wait(delay, TriggerKind::Renewal);
+        let now = Utc::now();
+        if renew_at > now {
+            return CheckOutcome::Wait(renewal_delay(&attempt.acme, Some(renew_at), now), TriggerKind::Renewal);
+        }
     }
     let failure = status.and_then(|s| s.last_failure_reason.as_deref());
     if !trigger.resets_retry_budget() && same_generation && !matches!(phase, AcmeCertPhase::Ready) {
@@ -834,14 +838,57 @@ fn persisted_attempts(trigger: TriggerKind, resource_generation: i64, persisted:
     }
 }
 
-fn needs_renewal(acme: &EdgionAcme, expiry: DateTime<Utc>) -> bool {
-    let renew_before = chrono::Duration::from_std(spec_duration_or(
-        &acme.spec.renewal.renew_before,
-        "renewBefore",
-        Duration::from_secs(720 * 3600),
-    ))
-    .unwrap_or_else(|_| chrono::Duration::days(30));
-    expiry - Utc::now() <= renew_before
+/// Use a stable start across checks. Recomputing the lifetime from "now" would
+/// move the renewal deadline forward on every check.
+fn renewal_time(
+    acme: &EdgionAcme,
+    not_before: Option<&str>,
+    published: Option<&str>,
+    expiry: DateTime<Utc>,
+) -> DateTime<Utc> {
+    let valid_start = |value: &str| value.parse::<DateTime<Utc>>().ok().filter(|start| *start < expiry);
+    let published = published.and_then(valid_start);
+    let Some(start) = not_before.and_then(valid_start).or(published) else {
+        // No usable lifetime evidence. Recover by renewing once.
+        return DateTime::<Utc>::MIN_UTC;
+    };
+    let lifetime = expiry - start;
+    let floor = acme
+        .spec
+        .renewal
+        .renew_before
+        .as_deref()
+        .map(|value| spec_duration_or(value, "renewBefore", Duration::ZERO))
+        .and_then(|value| chrono::Duration::from_std(value).ok())
+        .filter(|lead| *lead < lifetime && published.is_none_or(|time| *lead < expiry - time))
+        .unwrap_or_default();
+    // A backdated certificate may already be inside its normal window at publication.
+    // Use a fixed fraction of the usable lifetime in that case to avoid an immediate loop.
+    let default_lead = match published {
+        Some(time) if expiry - time <= lifetime / 3 => (expiry - time) / 3,
+        _ => lifetime / 3,
+    };
+    expiry - default_lead.max(floor)
+}
+
+fn renewal_delay(acme: &EdgionAcme, renew_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Duration {
+    let interval = spec_duration_or(
+        &acme.spec.renewal.check_interval,
+        "checkInterval",
+        Duration::from_secs(86400),
+    );
+    let interval = if interval.is_zero() {
+        MIN_RENEWAL_DELAY
+    } else {
+        interval
+    };
+    match renew_at {
+        Some(deadline) if deadline > now => interval.min((deadline - now).to_std().unwrap_or_default()),
+        // Only the post-publication path can reach this branch. A stale CA response
+        // must not create a zero-delay order loop. Ready checks already due start directly.
+        Some(_) => interval.min(MIN_RENEWAL_DELAY),
+        None => interval,
+    }
 }
 
 async fn run_attempt(plan: &AttemptPlan) -> AttemptOutcome {
@@ -897,9 +944,9 @@ async fn finish_issued_attempt(
     certificate: AcmeCertificateResult,
     account_uri: &str,
 ) -> AttemptOutcome {
-    loop {
+    let renew_at = loop {
         match publish_certificate(attempt.client_ref(), &api, attempt, &certificate, account_uri).await {
-            Ok(()) => break,
+            Ok(deadline) => break deadline,
             Err(error) if error.is::<CertificateSecretConflict>() => {
                 drop(certificate);
                 return report_certificate_conflict(&api, attempt, name).await;
@@ -915,7 +962,7 @@ async fn finish_issued_attempt(
                 }
             }
         }
-    }
+    };
     drop(certificate);
     loop {
         if attempt.await_current_resource(&api).await.is_err() {
@@ -932,11 +979,7 @@ async fn finish_issued_attempt(
             }
         }
     }
-    let renewal_delay = spec_duration_or(
-        &attempt.acme.spec.renewal.check_interval,
-        "checkInterval",
-        Duration::from_secs(86400),
-    );
+    let renewal_delay = renewal_delay(&attempt.acme, renew_at, Utc::now());
     tracing::info!(component = "acme_service", key = %attempt.key(), "ACME flow completed successfully");
     AttemptOutcome::Success(renewal_delay)
 }
@@ -1302,7 +1345,7 @@ async fn publish_certificate(
     attempt: &AcmeAttempt,
     cert_result: &AcmeCertificateResult,
     account_uri: &str,
-) -> Result<()> {
+) -> Result<Option<DateTime<Utc>>> {
     let acme = &attempt.acme;
     let namespace = acme.metadata.namespace.as_deref().unwrap_or("default");
     let name = acme.metadata.name.as_deref().context("EdgionAcme has no name")?;
@@ -1326,11 +1369,19 @@ async fn publish_certificate(
     // 6. Parse certificate info for status
     let cert_info = parse_cert_info(&cert_result.certificate_pem);
 
+    let published = now_rfc3339();
+    let renew_at = cert_info
+        .not_after
+        .as_deref()
+        .and_then(|value| value.parse().ok())
+        .map(|expiry| renewal_time(acme, cert_info.not_before.as_deref(), Some(&published), expiry));
+
     // 7. Update status to Ready
     update_acme_status(api, attempt, name, AcmeCertPhase::Ready, |status| {
         status.certificate_serial = cert_info.serial.clone();
+        status.certificate_not_before = cert_info.not_before;
         status.certificate_not_after = cert_info.not_after.clone();
-        status.last_renewal_time = Some(now_rfc3339());
+        status.last_renewal_time = Some(published);
         status.last_failure_reason = None;
         status.last_failure_time = None;
         status.secret_name = Some(certificate_target.name().to_string());
@@ -1349,7 +1400,7 @@ async fn publish_certificate(
         "Certificate issued and stored successfully"
     );
 
-    Ok(())
+    Ok(renew_at)
 }
 
 // ============================================================================
@@ -1764,6 +1815,7 @@ where
     let previous = current.status.unwrap_or_default();
     let mut status = EdgionAcmeStatus {
         phase,
+        certificate_not_before: previous.certificate_not_before,
         certificate_not_after: previous.certificate_not_after,
         certificate_serial: previous.certificate_serial,
         secret_name: previous.secret_name,
@@ -1995,37 +2047,26 @@ async fn create_or_update_edgion_tls(client: &Client, attempt: &AcmeAttempt) -> 
 // Certificate Parsing
 // ============================================================================
 
+#[derive(Default)]
 struct CertInfo {
     serial: Option<String>,
+    not_before: Option<String>,
     not_after: Option<String>,
 }
 
-/// Parse basic certificate info from PEM
-///
-/// The scheduler reads `not_after` as an RFC 3339 timestamp.
+/// Persist both endpoints of the leaf certificate's validity in RFC 3339.
 fn parse_cert_info(pem: &str) -> CertInfo {
-    match x509_parser::pem::parse_x509_pem(pem.as_bytes()) {
-        Ok((_, pem_obj)) => match pem_obj.parse_x509() {
-            Ok(cert) => {
-                let not_after = {
-                    let asn1_time = cert.validity().not_after;
-                    // Convert ASN1 timestamp to chrono DateTime, then to RFC 3339
-                    chrono::DateTime::from_timestamp(asn1_time.timestamp(), 0).map(|dt| dt.to_rfc3339())
-                };
-                CertInfo {
-                    serial: Some(cert.serial.to_str_radix(16)),
-                    not_after,
-                }
-            }
-            Err(_) => CertInfo {
-                serial: None,
-                not_after: None,
-            },
-        },
-        Err(_) => CertInfo {
-            serial: None,
-            not_after: None,
-        },
+    let Ok((_, pem_obj)) = x509_parser::pem::parse_x509_pem(pem.as_bytes()) else {
+        return CertInfo::default();
+    };
+    let Ok(cert) = pem_obj.parse_x509() else {
+        return CertInfo::default();
+    };
+    let timestamp = |seconds| DateTime::<Utc>::from_timestamp(seconds, 0).map(|dt| format_rfc3339(dt.into()));
+    CertInfo {
+        serial: Some(cert.serial.to_str_radix(16)),
+        not_before: timestamp(cert.validity().not_before.timestamp()),
+        not_after: timestamp(cert.validity().not_after.timestamp()),
     }
 }
 

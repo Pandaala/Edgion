@@ -38,7 +38,7 @@ spec:
 
   # Certificate renewal settings
   renewal:
-    renewBefore: 720h       # Start renewal 30 days before expiry
+    # renewBefore: 336h     # Optional 14-day minimum lead, otherwise one third of lifetime
     checkInterval: 24h      # Check every 24 hours
 
   # Where to store the issued certificate

@@ -39,7 +39,7 @@ spec:
     assert_eq!(acme.spec.domains.len(), 2);
     assert!(!acme.has_wildcard_domains());
     assert_eq!(acme.spec.server, "https://acme-v02.api.letsencrypt.org/directory");
-    assert_eq!(acme.spec.renewal.renew_before, "720h");
+    assert_eq!(acme.spec.renewal.renew_before, None);
 }
 
 #[test]
@@ -121,7 +121,7 @@ spec:
     let acme: EdgionAcme = yaml_serde::from_str(yaml).unwrap();
     assert_eq!(acme.spec.server, "https://acme-v02.api.letsencrypt.org/directory");
     assert_eq!(acme.spec.key_type, AcmeKeyType::EcdsaP256);
-    assert_eq!(acme.spec.renewal.renew_before, "720h");
+    assert_eq!(acme.spec.renewal.renew_before, None);
     assert_eq!(acme.spec.renewal.check_interval, "24h");
     assert_eq!(acme.spec.renewal.fail_backoff, "5m");
     assert!(acme.spec.auto_edgion_tls.enabled);

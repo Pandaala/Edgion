@@ -89,8 +89,7 @@ spec:
                   properties:
                     renewBefore:
                       type: string
-                      description: "Lead time before expiry to trigger renewal (GEP-2257 duration, default: \"720h\" = 30 days)"
-                      default: "720h"
+                      description: "Optional minimum lead time. Renewal starts one third of the certificate lifetime before expiry. A minimum covering the entire lifetime is ignored."
                       pattern: "^([0-9]{1,5}(h|m|s|ms)){1,4}$"
                     checkInterval:
                       type: string
@@ -191,6 +190,8 @@ spec:
                   description: "Current phase of the ACME certificate lifecycle"
                   enum: ["Pending", "Issuing", "Ready", "Renewing", "Failed"]
                 certificateSerial:
+                  type: string
+                certificateNotBefore:
                   type: string
                 certificateNotAfter:
                   type: string

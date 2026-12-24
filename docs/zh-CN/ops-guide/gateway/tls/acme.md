@@ -139,9 +139,13 @@ spec:
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `renewal.renewBefore` | Duration | `720h` | 在证书到期前多久开始续期（720h = 30 天） |
-| `renewal.checkInterval` | Duration | `24h` | 续期检查间隔 |
+| `renewal.renewBefore` | Duration | 未设置 | 可选的最小续期提前量 |
+| `renewal.checkInterval` | Duration | `24h` | 最长检查间隔，必要时会缩短至续期时间。设为零时按 5 分钟处理。 |
 | `renewal.failBackoff` | Duration | `5m` | 失败后的基础等待时间。连续失败时，每次等待时间乘以 4。 |
+
+默认在证书剩余有效期为实际总有效期的三分之一时开始续期。设置 `spec.renewal.renewBefore: 336h` 可为续期至少预留 14 天。这样，21 天证书使用 7 天后开始续期，90 天证书仍在使用 60 天后开始续期。若保底时间达到或超过总有效期或发布时的剩余有效期，Controller 会忽略该保底值，避免刚发布就再次签发。因此，6 天证书仍在使用 4 天后开始续期。
+
+升级 Controller 前先更新 CRD。若资源已保存旧的 `renewBefore: 720h`，请删除该字段以使用无保底值的自动策略。
 
 首次签发在同一配置版本下最多尝试 5 次。默认情况下，两次尝试之间依次等待 5 分钟、20 分钟、80 分钟和 5 小时 20 分钟。
 
@@ -273,7 +277,7 @@ spec:
 
 修复 DNS 或网络问题后，可通过 Admin API 请求立即重新检查签发或续期条件。下一次尝试前，Admin 触发会重置当前 spec generation 的持久化重试预算，并跳过已有失败的退避等待。仅修改 metadata 注解（包括 `edgion.io/trigger`）不构成签发命令，也不会重置预算；修改 spec 会开启新 generation。
 
-Admin 触发仍需通过资源有效性和 HTTP-01 监听器授权检查；若证书处于 `Ready` 且未进入 `renewal.renewBefore` 续期窗口，不会强制重新签发。成功响应只表示请求已入队，请查看 `status.phase` 和 `status.lastFailureReason` 确认后续结果。
+Admin 触发仍需通过资源有效性和 HTTP-01 监听器授权检查；若证书处于 `Ready` 且未进入计算出的续期窗口，不会强制重新签发。成功响应只表示请求已入队，请查看 `status.phase` 和 `status.lastFailureReason` 确认后续结果。
 
 ### Admin API
 
@@ -318,7 +322,7 @@ curl -X POST "http://<controller-admin>:12101/api/v1/services/acme/<namespace>/<
 
 ### 常用状态字段
 
-- `status.certificateSerial`、`status.certificateNotAfter`——当前证书的序列号和到期时间（RFC 3339）
+- `status.certificateSerial`、`status.certificateNotBefore`、`status.certificateNotAfter`——当前证书的序列号、生效时间和到期时间（RFC 3339）
 - `status.lastFailureReason`、`status.lastFailureTime`——最近一次失败的详情
 - `status.secretName`、`status.edgionTlsName`——当前使用的 Secret 和 EdgionTls
 - `status.accountUri`——已注册的 ACME 账号 URI

@@ -694,6 +694,7 @@ async fn renewal_survives_fifth_failure_and_respects_checkpoint_on_restart() {
     let mut raw = json!(acme);
     raw["status"] = json!({
         "phase": "Failed",
+        "certificateNotBefore": "2025-01-01T00:00:00Z",
         "certificateNotAfter": expiry,
         "secretName": "certificate",
         "scheduler": {"observedGeneration": 1, "attemptsUsed": 4}
@@ -762,6 +763,7 @@ async fn renewal_survives_fifth_failure_and_respects_checkpoint_on_restart() {
         let resource = source.lock();
         let status = &resource["status"];
         assert_eq!(status["phase"], "Failed");
+        assert_eq!(status["certificateNotBefore"], "2025-01-01T00:00:00Z");
         assert_eq!(status["certificateNotAfter"], expiry);
         assert_eq!(status["secretName"], "certificate");
         assert_eq!(status["scheduler"]["attemptsUsed"], 5);
@@ -1104,6 +1106,7 @@ async fn ready_recovery_clears_stale_scheduler_checkpoint() {
     let runtime = eligibility_runtime(&mut acme.clone());
     acme.status = Some(EdgionAcmeStatus {
         phase: AcmeCertPhase::Ready,
+        certificate_not_before: Some("2026-01-01T00:00:00Z".into()),
         certificate_not_after: Some("2099-01-01T00:00:00Z".into()),
         scheduler: Some(AcmeSchedulerStatus {
             observed_generation: 1,
@@ -1549,8 +1552,66 @@ fn test_parse_resource_key_no_namespace() {
 }
 
 // ================================================================
-// parse_cert_info
-// ================================================================
+// Renewal scheduling
+#[test]
+fn renewal_uses_actual_lifetime_and_optional_minimum() {
+    let mut acme = test_acme();
+    let start = "2026-01-01T00:00:00Z";
+    let issued = start.parse::<DateTime<Utc>>().unwrap();
+    for (days, floor, lead_days) in [
+        (90, None, 30),
+        (6, None, 2),
+        (21, Some("336h"), 14),
+        (90, Some("336h"), 30),
+        (6, Some("144h"), 2),
+        (6, Some("336h"), 2),
+    ] {
+        acme.spec.renewal.renew_before = floor.map(str::to_owned);
+        let expiry = issued + chrono::Duration::days(days);
+        let at = renewal_time(&acme, Some(start), Some(start), expiry);
+        assert_eq!(at, expiry - chrono::Duration::days(lead_days));
+        assert_eq!(renewal_delay(&acme, Some(at), issued), Duration::from_secs(86400));
+    }
+}
+
+#[test]
+fn short_certificate_deadline_survives_rechecks_and_delayed_publication() {
+    let acme = test_acme();
+    let start = "2026-01-01T00:00:00Z";
+    let issued = start.parse::<DateTime<Utc>>().unwrap();
+    let expiry = issued + chrono::Duration::hours(6);
+    let at = renewal_time(&acme, Some(start), Some(start), expiry);
+    assert_eq!(renewal_delay(&acme, Some(at), issued), Duration::from_secs(14400));
+    assert_eq!(
+        renewal_delay(&acme, Some(at), at - chrono::Duration::seconds(1)),
+        Duration::from_secs(1)
+    );
+    assert_eq!(renewal_delay(&acme, Some(at), at), MIN_RENEWAL_DELAY);
+    assert_eq!(renewal_delay(&acme, Some(at), expiry), MIN_RENEWAL_DELAY);
+    assert_eq!(renewal_time(&acme, None, Some(start), expiry), at);
+    assert_eq!(renewal_time(&acme, Some("invalid"), Some(start), expiry), at);
+    assert!(renewal_time(&acme, None, None, expiry) <= issued);
+    let late = "2026-01-01T05:00:00Z";
+    assert_eq!(
+        renewal_time(&acme, Some(start), Some(late), expiry),
+        expiry - chrono::Duration::minutes(20)
+    );
+}
+
+#[test]
+fn delayed_publication_still_honors_a_usable_minimum() {
+    let mut acme = test_acme();
+    let start = "2026-01-01T00:00:00Z";
+    let expiry = start.parse::<DateTime<Utc>>().unwrap() + chrono::Duration::days(90);
+    let published = (expiry - chrono::Duration::days(21)).to_rfc3339();
+    for (floor, expected) in [("336h", 14), ("504h", 7)] {
+        acme.spec.renewal.renew_before = Some(floor.into());
+        assert_eq!(
+            renewal_time(&acme, Some(start), Some(&published), expiry),
+            expiry - chrono::Duration::days(expected)
+        );
+    }
+}
 
 // ================================================================
 // timer generation isolation
@@ -1692,11 +1753,16 @@ fn test_parse_cert_info_valid_self_signed() {
     // Generate a self-signed cert for testing
     let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let params = rcgen::CertificateParams::new(vec!["test.example.com".to_string()]).unwrap();
+    let expected_start = params.not_before.unix_timestamp();
     let cert = params.self_signed(&key_pair).unwrap();
     let pem = cert.pem();
 
     let info = parse_cert_info(&pem);
     assert!(info.serial.is_some(), "Should have serial");
+    assert_eq!(
+        info.not_before.unwrap().parse::<DateTime<Utc>>().unwrap().timestamp(),
+        expected_start
+    );
     assert!(info.not_after.is_some(), "Should have not_after");
 
     // Verify not_after is valid RFC 3339 (parseable by chrono)
