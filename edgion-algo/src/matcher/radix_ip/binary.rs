@@ -40,13 +40,13 @@ impl BitKey for u128 {
 }
 
 #[derive(Debug)]
-struct BuildNode<K> {
+pub(super) struct BuildNode<K> {
     // Only the high prefix_len bits matter. A fork can reuse either child's key.
-    prefix: K,
-    left: Option<Box<Self>>,
-    right: Option<Box<Self>>,
-    label_id: u16,
-    prefix_len: u8,
+    pub(super) prefix: K,
+    pub(super) left: Option<Box<Self>>,
+    pub(super) right: Option<Box<Self>>,
+    pub(super) label_id: u16,
+    pub(super) prefix_len: u8,
 }
 
 impl<K: BitKey> BuildNode<K> {
@@ -71,7 +71,7 @@ impl<K: BitKey> BuildNode<K> {
 
 #[derive(Debug)]
 pub(super) struct BinaryRadixBuilder<K: BitKey> {
-    root: Option<Box<BuildNode<K>>>,
+    pub(super) root: Option<Box<BuildNode<K>>>,
 }
 
 impl<K: BitKey> BinaryRadixBuilder<K> {

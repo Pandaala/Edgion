@@ -305,3 +305,44 @@ fn membership_preserves_nested_prefix_group_attribution_and_family_boundaries() 
         }
     }
 }
+
+#[test]
+fn build_defaults_to_lc_trie_for_both_families() {
+    let mut builder = IpRadixMatcher::builder();
+    builder.insert("192.0.2.0/24", "v4").unwrap();
+    builder.insert("2001:db8::/32", "v6").unwrap();
+    let matcher = builder.build().unwrap();
+    assert!(matches!(matcher.ipv4_tree, Some(FrozenTree::LcTrie(_))));
+    assert!(matches!(matcher.ipv6_tree, Some(FrozenTree::LcTrie(_))));
+}
+
+#[test]
+fn freeze_strategies_agree_on_mapped_aliases_and_dual_stack_fallback() {
+    for strategy in [FreezeStrategy::Patricia, FreezeStrategy::LcTrie] {
+        assert!(matches!(
+            IpRadixMatcher::builder().build_with_strategy(strategy),
+            Err(IpRadixError::EmptyTree)
+        ));
+        let mut builder = IpRadixMatcher::builder();
+        builder.insert("::ffff:192.0.2.0/120", "net").unwrap();
+        builder.insert("192.0.2.42/32", "host").unwrap();
+        builder.insert("2001:db8::/32", "v6").unwrap();
+        assert!(matches!(
+            builder.insert("192.0.2.0/24", "alias"),
+            Err(IpRadixError::DuplicateCidr { .. })
+        ));
+        let matcher = builder.build_with_strategy(strategy).unwrap();
+        for (ip, expected) in [
+            ("::ffff:192.0.2.42", Some("host")),
+            ("192.0.2.1", Some("net")),
+            ("2001:db8::42", Some("v6")),
+            ("2001:db9::42", None),
+            ("192.0.3.1", None),
+        ] {
+            let ip = ip.parse().unwrap();
+            assert_eq!(matcher.contains(&ip), expected.is_some());
+            assert_eq!(matcher.matched_group(&ip), expected);
+            assert_eq!(matcher.matched_group_arc(&ip).as_deref(), expected);
+        }
+    }
+}

@@ -7,17 +7,52 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 
+use super::binary::{BinaryRadixBuilder, BitKey, FrozenBinaryRadixTree};
 use super::builder_v4::IpV4RadixBuilder;
 use super::builder_v6::IpV6RadixBuilder;
 use super::error::IpRadixError;
-use super::frozen_v4::FrozenIpV4RadixTree;
-use super::frozen_v6::FrozenIpV6RadixTree;
+use super::lc_trie::FrozenLcTrie;
 use super::types::IpCidr;
 
 /// Maximum number of distinct group labels per matcher.
 /// `u16` capacity is 65536; index 0 is reserved as the "no label" sentinel,
 /// and `u16::MAX` (65535) is reserved for future use, leaving 1..=65534.
 pub const MAX_LABELS: u16 = 65534;
+
+/// Frozen layout selected once when compiling a matcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FreezeStrategy {
+    /// Binary path compression.
+    Patricia,
+    /// Combine dense branches into contiguous multi-bit child blocks (the default).
+    LcTrie,
+}
+
+#[derive(Debug, Clone)]
+enum FrozenTree<K: BitKey> {
+    Patricia(FrozenBinaryRadixTree<K>),
+    LcTrie(FrozenLcTrie<K>),
+}
+
+impl<K: BitKey + Into<u128>> FrozenTree<K> {
+    fn freeze(builder: BinaryRadixBuilder<K>, strategy: FreezeStrategy) -> Result<Option<Self>, IpRadixError> {
+        if builder.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(match strategy {
+            FreezeStrategy::Patricia => Self::Patricia(builder.freeze()?),
+            FreezeStrategy::LcTrie => Self::LcTrie(FrozenLcTrie::freeze(builder)?),
+        }))
+    }
+
+    #[inline]
+    fn match_ip_mode<const FIRST_MATCH: bool>(&self, key: K) -> Option<u16> {
+        match self {
+            Self::Patricia(tree) => tree.match_key::<FIRST_MATCH>(key),
+            Self::LcTrie(tree) => tree.match_key::<FIRST_MATCH>(key),
+        }
+    }
+}
 
 /// A unified IP matcher that supports both IPv4 and IPv6.
 ///
@@ -43,8 +78,8 @@ pub const MAX_LABELS: u16 = 65534;
 /// ```
 #[derive(Debug, Clone)]
 pub struct IpRadixMatcher {
-    ipv4_tree: Option<FrozenIpV4RadixTree>,
-    ipv6_tree: Option<FrozenIpV6RadixTree>,
+    ipv4_tree: Option<FrozenTree<u32>>,
+    ipv6_tree: Option<FrozenTree<u128>>,
     /// Sidecar: `labels[id]` is the group name for `label_id == id`.
     /// Index 0 is reserved (empty placeholder).
     labels: Vec<Arc<str>>,
@@ -109,7 +144,7 @@ pub struct IpRadixMatcherBuilder {
     v6_builder: IpV6RadixBuilder,
     /// Group name -> label ID. Index 0 reserved.
     label_intern: HashMap<String, u16>,
-    /// Parallel to label_intern: labels[id] is the Arc<str> for id.
+    /// Parallel to `label_intern`. Each `labels[id]` holds the corresponding `Arc<str>`.
     labels: Vec<Arc<str>>,
 }
 
@@ -196,25 +231,23 @@ impl IpRadixMatcherBuilder {
 
     /// Builds the IpRadixMatcher
     ///
-    /// Freezes both IPv4 and IPv6 builders into optimized trees.
+    /// Freezes both address families as LC-tries. Use [`Self::build_with_strategy`]
+    /// with [`FreezeStrategy::Patricia`] for the binary layout.
     /// At least one tree (IPv4 or IPv6) must be non-empty.
     ///
     /// # Errors
     /// Returns an error if both trees are empty or if freezing fails
     pub fn build(self) -> Result<IpRadixMatcher, IpRadixError> {
-        if self.v4_builder.is_empty() && self.v6_builder.is_empty() {
+        self.build_with_strategy(FreezeStrategy::LcTrie)
+    }
+
+    /// Freeze both address families using the selected layout.
+    pub fn build_with_strategy(self, strategy: FreezeStrategy) -> Result<IpRadixMatcher, IpRadixError> {
+        let ipv4_tree = FrozenTree::freeze(self.v4_builder.inner, strategy)?;
+        let ipv6_tree = FrozenTree::freeze(self.v6_builder.inner, strategy)?;
+        if ipv4_tree.is_none() && ipv6_tree.is_none() {
             return Err(IpRadixError::EmptyTree);
         }
-        let ipv4_tree = if self.v4_builder.is_empty() {
-            None
-        } else {
-            Some(self.v4_builder.freeze()?)
-        };
-        let ipv6_tree = if self.v6_builder.is_empty() {
-            None
-        } else {
-            Some(self.v6_builder.freeze()?)
-        };
         Ok(IpRadixMatcher {
             ipv4_tree,
             ipv6_tree,

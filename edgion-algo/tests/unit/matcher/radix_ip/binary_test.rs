@@ -134,7 +134,7 @@ fn skipped_bits_are_checked_before_accepting_a_label() {
 fn both_modes_match_a_linear_prefix_scan_in_either_insertion_order() {
     // Use an independent mask-based oracle over every possible prefix length.
     // Mix nested prefixes with unrelated branches and probe their boundaries.
-    fn check<K: BitKey>(convert: impl Fn(u128) -> K) {
+    fn check<K: BitKey + Into<u128>>(convert: impl Fn(u128) -> K) {
         let width = K::WIDTH;
         let mut seed = 0x9e3779b97f4a7c15d1b54a32d192ed03u128;
         let mut rules = Vec::new();
@@ -160,17 +160,22 @@ fn both_modes_match_a_linear_prefix_scan_in_either_insertion_order() {
             let entries = &rules[usize::from(!include_default)..];
             for reverse in [false, true] {
                 let mut builder = BinaryRadixBuilder::new();
+                let mut lc_builder = BinaryRadixBuilder::new();
                 for i in 0..entries.len() {
                     let (prefix, _, id) = entries[if reverse { entries.len() - 1 - i } else { i }];
                     builder.insert(convert(prefix), (id - 1) as u8, id, "rule").unwrap();
+                    lc_builder.insert(convert(prefix), (id - 1) as u8, id, "rule").unwrap();
                 }
                 let tree = builder.freeze().unwrap();
+                let lc = crate::matcher::radix_ip::lc_trie::FrozenLcTrie::freeze(lc_builder).unwrap();
                 for &q in &queries {
                     let mut hits = entries.iter().filter(|&&(prefix, mask, _)| q & mask == prefix);
                     let first = hits.clone().next().map(|r| r.2);
                     let last = hits.next_back().map(|r| r.2);
                     assert_eq!(tree.match_key::<true>(convert(q)), first, "{q:x}");
                     assert_eq!(tree.match_key::<false>(convert(q)), last, "{q:x}");
+                    assert_eq!(lc.match_key::<true>(convert(q)), first, "{q:x}");
+                    assert_eq!(lc.match_key::<false>(convert(q)), last, "{q:x}");
                 }
             }
         }

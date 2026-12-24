@@ -4,13 +4,15 @@ description: Check direct IP prefix compression, skipped-bit verification and me
 knowledge_type: regression-guards
 ---
 
-# IP prefix trees retain only terminals and branching nodes
+# IP prefix trees preserve terminals under path and level compression
 
 ## Conclusion and scope
 
 The shared IPv4 and IPv6 matcher builds Patricia trees directly. For R distinct
-rules in one nonempty address family, both the builder and the frozen vector
-contain at most 2R - 1 nodes. A rule can terminate at a node with one child.
+rules in one nonempty address family, the builder has at most 2R - 1 nodes.
+The unified matcher freezes to LC-trie by default. Its frozen vector uses
+at most 2R - 1 slots including holes. Explicit Patricia freeze keeps the
+same bound. A rule can terminate at a node with one child.
 Eliminating such a terminal changes group attribution and fallback.
 
 ## Rationale and evidence
@@ -22,7 +24,7 @@ Sparse IPv6 host entries made both phases expensive. Compressing only the
 frozen vector would retain that construction peak.
 
 In `edgion-algo/src/matcher/radix_ip/binary.rs`, insertion splits at the first
-difference or a shorter terminal. Lookup verifies the full prefix before
+difference or a shorter terminal. Both `lc_trie.rs` and `binary.rs` verify the full prefix before
 accepting a label, even at the root. A mismatch preserves the last covering
 terminal. Boolean membership can stop earlier than group lookup. The existing
 [ACL evaluation contract](../../ip-restriction/regression-guards/deny-allow-default-algorithm-extracted-to-evaluate-ip-access.md)
@@ -31,14 +33,14 @@ continue to apply.
 
 ## Verification and re-evaluation
 
-`cargo test -p edgion-algo` passed with 172 unit tests and 9 doc tests.
+`cargo test -p edgion-algo` passed with 178 unit tests and 9 doc tests.
 The binary matcher tests cover both insertion orders, all prefix lengths,
 skipped-bit misses, duplicate conflicts, the sparse node bound and both
 lookup modes against a linear oracle. The optimized `radix_ip` benchmark
-checked hits and misses for five distributions. See the [algorithm record](../../../12-algorithms/ip-radix-matching.md)
+checked hits and misses for nine distributions. See the [algorithm record](../../../12-algorithms/ip-radix-matching.md)
 for the measurements and their limits. Larger IPv6 nodes cost more on dense
 lists and small sparse misses can slow down. Re-evaluate those cases before
-changing node layout or introducing multi-bit strides. No CIDR count cap or
+changing node layout or stride selection. No CIDR count cap or
 change in acceptance policy was introduced.
 
 ## Resolution references

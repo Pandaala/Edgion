@@ -8,7 +8,7 @@ use super::types::IpCidr;
 /// A radix tree builder for IPv4 CIDR rules.
 #[derive(Debug)]
 pub struct IpV4RadixBuilder {
-    inner: BinaryRadixBuilder<u32>,
+    pub(super) inner: BinaryRadixBuilder<u32>,
 }
 
 impl IpV4RadixBuilder {

@@ -39,12 +39,12 @@ terminal ends traversal before any attempt to read bit 32 or 128.
 Each descent increases prefix length strictly. For address width W, insertion
 and lookup visit at most W + 1 nodes. For R distinct rules in a nonempty
 family tree, there are R terminals and at most R - 1 unlabeled forks, each with
-two children. This bound applies during construction and after freeze. A
+two children in the Patricia builder. Both frozen layouts use at most 2R - 1 slots. A
 terminal may have zero, one or two children. Same-label duplicate prefixes
 are idempotent and conflicting labels produce `DuplicateCidr`. Empty builders
-and counts exceeding `u32::MAX` fail before allocating the frozen array.
+fail and both layouts check that node indices fit in `u32`.
 
-Freeze counts nodes and emits them into one contiguous vector in DFS pre-order.
+The binary Patricia freeze counts nodes and emits them into one contiguous vector in DFS pre-order.
 Each pass takes O(R) time with recursion bounded by W + 1. Index zero identifies
 the root and serves as the absent-child sentinel, since all real children have
 positive indices. Each node stores the key, two `u32` child indices, a `u16`
@@ -53,6 +53,44 @@ arm64 target the frozen nodes occupy 16 bytes for IPv4 and 32 bytes for IPv6.
 Lookup uses no allocation, string conversion, lock or dynamic dispatch.
 Readers share immutable snapshots.
 
+## Default level compression
+
+`IpRadixMatcherBuilder::build()` selects `FreezeStrategy::LcTrie` for both
+families. Use `build_with_strategy(FreezeStrategy::Patricia)` for binary
+lookup. The low-level family builders retain their binary `freeze()` methods.
+The matcher selects the lookup loop once per family lookup. Both strategies
+share insertion, terminal ownership, label allocation and address mapping.
+
+LC freeze consumes the builder directly. It chooses the widest stride up to
+six bits with at least 75% occupancy, stopping at any intermediate terminal.
+Each crossed fork adds one occupied slot. For m occupied slots, the original
+subtree below the parent used 2m - 2 nodes through that frontier. The occupancy
+threshold keeps the reserved block within this bound, including holes.
+Unary terminals reserve one child and use stride zero. Child base zero marks a
+leaf. Siblings are contiguous, with full prefix verification on arrival.
+Holes use prefix length 255 so the same check returns the last covering label.
+The measured arm64 slot sizes are 12 bytes for IPv4 and 32 bytes for IPv6.
+
+Run `cargo bench -p edgion-algo --bench radix_ip` for both layouts on identical
+inputs. Host fixtures include sparse and pseudo-random keys, 256 clustered
+IPv4 /16 or IPv6 /64 pools, and shared-prefix and dense IPv6 keys, up to one
+million hosts. Mixed nested rules stop at 50,000. Each timing series samples
+51,200 queries after checking every generated hit and miss. The 99% miss
+series samples hits and misses independently before a deterministic shuffle.
+Its 512 hits include 128 each for IPv4 /24, IPv4 /32, IPv6 /64 and IPv6 /128
+in the mixed fixture. Earlier mixed-series results sampled only IPv4 /24 hits.
+
+Both strategies in this benchmark include layout dispatch. To measure the
+default path across revisions, run the same driver with only `build()` against
+each revision and alternate execution order. Before the default switched to
+LC-trie, a local arm64 comparison of Patricia against
+`a974f09a6` (six runs per version, standalone optimized matcher, 100, 10,000
+and 50,000 rules) found median changes across 81 cases of +1.0% for
+`contains` and +1.4% for group lookup, using each case's median batch P50.
+For 50,000 clustered IPv4 hosts, all-hit `contains` rose from 39.8 to 44.6 ns
+per query. These figures cover the entire revision change and depend on code
+generation and hardware.
+
 ## Selection evidence
 
 The previous one-node-per-bit builder and frozen vector kept long unary paths.
@@ -60,9 +98,9 @@ For sparse IPv6 host lists, most of those nodes held no label or alternative
 branch. Direct compression removes those paths in both phases. A freeze-only
 conversion would still pay the boxed construction cost.
 
-Run `cargo bench -p edgion-algo --bench radix_ip`. Compare the same benchmark
-source against the pre-change library (commit `38c8f1845`) and the compressed
-library. The following local comparison used Apple M4, macOS arm64, rustc 1.99.1,
+The historical comparison used the original benchmark driver from `b056a2aa6`
+against the pre-change library (commit `38c8f1845`) and Patricia.
+The local comparison used Apple M4, macOS arm64, rustc 1.99.1,
 release libraries and the same driver compiled with `rustc -O`. Times are
 medians over three alternating old/new runs. Build includes parsing, insertion
 and freeze. Lookup shows `matched_group` batch means in ns/query at P50 and
@@ -102,9 +140,10 @@ after a few bit tests. For 100 sparse IPv6 hosts the group miss P50 rose from
 load and address distribution. They establish no per-request latency guarantee.
 The node bound scales with distinct rules and imposes no IpList admission cap.
 
-An LC-trie could combine several branch levels during freeze. Compare that
-candidate, Tree Bitmap or Poptrie against the same workloads and a representative
-deployment before adding their construction and indexing complexity. A linear
+In a local optimized arm64 run with one million hosts and 99% misses,
+LC-trie reduced group batch P50 from 91.0 to 15.1 ns/query for random IPv4
+and from 151.9 to 18.2 ns/query for random IPv6. Verify the default on
+representative deployment traffic, especially for small lists. A linear
 scan would make lookup scale with rule count. Any replacement should demonstrate
 a measurable optimized lookup or retained-memory benefit and report machine,
 profile, rule distributions, build cost, percentiles and retained bytes.

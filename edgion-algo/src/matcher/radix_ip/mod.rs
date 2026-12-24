@@ -2,12 +2,13 @@
 //!
 //! This module provides cache-friendly radix trees for matching IPv4 and IPv6 addresses
 //! against CIDR rules. It uses a two-phase approach:
-//! 1. Build phase: Use flexible tree structure for easy insertion
-//! 2. Freeze phase: Serialize to contiguous memory for cache-friendly lookup
+//! 1. Insert CIDRs into path-compressed Patricia trees.
+//! 2. [`IpRadixMatcherBuilder::build`] freezes them as LC-tries by default.
+//!    Use [`IpRadixMatcherBuilder::build_with_strategy`] with [`FreezeStrategy::Patricia`]
+//!    to retain the binary layout.
 //!
 //! # Features
 //! - Cache-friendly flat memory layout
-//! - Bit-level binary radix tree (2 branches per node)
 //! - Longest prefix matching for CIDR rules
 //! - Separate trees for IPv4 and IPv6
 //! - Group-name labels per CIDR (interned to compact `u16` IDs internally)
@@ -105,6 +106,7 @@ pub mod builder_v6;
 pub mod error;
 pub mod frozen_v4;
 pub mod frozen_v6;
+mod lc_trie;
 pub mod matcher;
 pub mod types;
 
@@ -113,5 +115,5 @@ pub use builder_v6::IpV6RadixBuilder;
 pub use error::IpRadixError;
 pub use frozen_v4::FrozenIpV4RadixTree;
 pub use frozen_v6::FrozenIpV6RadixTree;
-pub use matcher::{IpRadixMatcher, IpRadixMatcherBuilder};
+pub use matcher::{FreezeStrategy, IpRadixMatcher, IpRadixMatcherBuilder};
 pub use types::IpCidr;
