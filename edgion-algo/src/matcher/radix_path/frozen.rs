@@ -94,6 +94,8 @@ struct ChildEntry {
 /// This eliminates pointer chasing and improves spatial locality.
 #[derive(Debug, Clone)]
 pub struct PathRadixTree {
+    /// Static trees have a single possible descent and need no DFS stack.
+    has_params: bool,
     /// Flat array of all nodes
     nodes: Vec<FlatNode>,
 
@@ -267,7 +269,8 @@ impl PathRadixTree {
         );
 
         builder.flatten_node(&root)?;
-        Ok(builder.build())
+        // Every non-root node has one incoming static or parameter edge.
+        Ok(builder.build(stats.child_count != stats.node_count - 1))
     }
 
     /// Matches a route and returns all values for the longest matching prefix.
@@ -319,9 +322,8 @@ impl PathRadixTree {
 
     /// Matches all routes (static, prefix, and parametric) that match the given path.
     ///
-    /// This method performs a DFS traversal of the tree, exploring both static
-    /// children and parameter children at each node. It returns all values from
-    /// all matching routes.
+    /// Static trees follow one path. Trees with parameters visit both branches
+    /// in depth-first order.
     ///
     /// # Arguments
     /// * `path` - The path to match
@@ -331,66 +333,8 @@ impl PathRadixTree {
     ///
     #[allow(dead_code)]
     pub fn match_all(&self, path: &str) -> SmallVec<[u32; 8]> {
-        let mut results = SmallVec::<[u32; 8]>::new();
-
-        if self.nodes.is_empty() {
-            return results;
-        }
-
-        // Stack for DFS traversal: (node_index, remaining_path)
-        let mut stack = SmallVec::<[(usize, &[u8]); 16]>::new();
-        stack.push((0, path.as_bytes()));
-
-        while let Some((node_idx, remaining)) = stack.pop() {
-            let node = &self.nodes[node_idx];
-
-            // Handle node based on its type
-            let after_match = if node.node_type == NodeType::Param as u8 {
-                // Parameter node: consume until next '/' or end
-                let end = remaining.iter().position(|&c| c == b'/').unwrap_or(remaining.len());
-
-                // Empty parameter doesn't match
-                if end == 0 {
-                    continue;
-                }
-
-                &remaining[end..]
-            } else {
-                // Static node: must match prefix exactly
-                let prefix = self.get_node_prefix(node);
-
-                if !remaining.starts_with(prefix) {
-                    continue;
-                }
-
-                &remaining[prefix.len()..]
-            };
-
-            // Collect values from this node
-            if node.values_count > 0 {
-                results.extend_from_slice(self.get_node_values(node_idx));
-            }
-
-            // If there's more path to match, explore children
-            if !after_match.is_empty() {
-                let next_byte = after_match[0];
-
-                // Try static children
-                let children_start = node.children_offset as usize;
-                let children_end = children_start + node.children_count as usize;
-
-                let children = &self.children[children_start..children_end];
-                if let Some(index) = self.find_child(children, next_byte) {
-                    stack.push((children[index].node_index as usize, after_match));
-                }
-
-                // Try parameter child
-                if node.param_child_idx != NO_PARAM_CHILD {
-                    stack.push((node.param_child_idx as usize, after_match));
-                }
-            }
-        }
-
+        let mut results = SmallVec::new();
+        self.for_each_match_ext(path, |value, _| results.push(value));
         results
     }
 
@@ -411,6 +355,34 @@ impl PathRadixTree {
     /// Uses the same traversal as [`Self::match_all_ext`] without collecting an
     /// intermediate result buffer. The traversal stack may still spill to heap.
     pub fn for_each_match_ext(&self, path: &str, mut visit: impl FnMut(u32, PathMatchKind)) {
+        if self.has_params {
+            self.visit_with_params(path, visit);
+            return;
+        }
+        let mut iter = PrefixMatchIter::new(self, path.as_bytes());
+        while let Some((idx, has_values)) = iter.next_match() {
+            if has_values {
+                let ends_slash = self.get_node_prefix(&self.nodes[idx]).ends_with(b"/");
+                self.visit_values(idx, iter.remaining, ends_slash, &mut visit);
+            }
+        }
+    }
+
+    #[inline]
+    fn visit_values(&self, idx: usize, remaining: &[u8], ends_slash: bool, visit: &mut impl FnMut(u32, PathMatchKind)) {
+        let kind = if remaining.is_empty() {
+            PathMatchKind::FullyConsumed
+        } else if remaining[0] == b'/' || ends_slash {
+            PathMatchKind::SegmentBoundary
+        } else {
+            PathMatchKind::PartialSegment
+        };
+        for &value in self.get_node_values(idx) {
+            visit(value, kind);
+        }
+    }
+
+    fn visit_with_params(&self, path: &str, mut visit: impl FnMut(u32, PathMatchKind)) {
         if self.nodes.is_empty() {
             return;
         }
@@ -437,16 +409,7 @@ impl PathRadixTree {
             };
 
             if node.values_count > 0 {
-                let kind = if after_match.is_empty() {
-                    PathMatchKind::FullyConsumed
-                } else if after_match[0] == b'/' || prefix_ends_with_slash {
-                    PathMatchKind::SegmentBoundary
-                } else {
-                    PathMatchKind::PartialSegment
-                };
-                for &v in self.get_node_values(node_idx) {
-                    visit(v, kind);
-                }
+                self.visit_values(node_idx, after_match, prefix_ends_with_slash, &mut visit);
             }
 
             if !after_match.is_empty() {
@@ -664,8 +627,9 @@ impl FlatTreeBuilder {
         Ok(node_index)
     }
 
-    fn build(self) -> PathRadixTree {
+    fn build(self, has_params: bool) -> PathRadixTree {
         PathRadixTree {
+            has_params,
             nodes: self.nodes,
             children: self.children,
             string_pool: self.string_pool,

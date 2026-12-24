@@ -12,9 +12,9 @@ knowledge_type: regression-guards
 ## Conclusion
 
 `RadixRouteMatchEngine` resolves Gateway API route precedence **once**, during
-`initialize_internal` (`assign_precedence_ranks`), and stores the result as
-`RadixPath::precedence_rank`. `match_route` therefore orders candidates with a plain
-`sort_unstable()` over `(precedence_rank, path_idx)` integer pairs. The ordering
+`build` (`assign_precedence_ranks`), and copies the result from
+`RadixPath::precedence_rank` into `FrozenCandidate`. `match_route` therefore orders candidates with a plain
+`sort_unstable()` over `(precedence_rank, pool_idx)` integer pairs. The ordering
 step consults no comparator, never compares `MatchSpecificity::route_key` (a
 `String`), and never reaches into `self.routes`; only the deep-match loop that
 follows resolves `route_idx` through `self.routes`.
@@ -78,10 +78,12 @@ argument does not promise equivalence to the removed weight formula:
 Note that a tie is between two *different* `route_idx` values, not the same one:
 `HttpRouteRuleUnit::extract_paths` returns at most one path per unit, so
 `path_idx -> route_idx` is injective and no two `RadixPath`s ever share a route.
-A tie therefore means the same match item was registered twice, which a route
-listing a duplicate hostname does today (`effective_hostnames` performs no
-dedup). Those duplicates are content-identical, so the choice between them is
-unobservable regardless. Were `extract_paths` ever to return several paths per
+A full tie can be exercised by explicitly registering the same match item
+twice in the engine input. Repeated declared hostnames do not produce such
+registrations because `get_declared_hostnames` sorts and deduplicates them.
+The test `renamed_parameters_fall_through_rule_match_and_final_path_indices`
+checks both hostname deduplication and deliberately repeated engine inputs.
+Were `extract_paths` ever to return several paths per
 unit, cross-bucket ties would become reachable — but then the tied candidates
 would share a `route_idx` and `deep_match` would return the same result, so the
 ordering stays safe under either evolution.
@@ -92,29 +94,20 @@ The rank of one path depends on every other path in the same snapshot, which is
 not known until the build loop finishes. The field is documented as valid only
 through a fully built engine.
 
-The HTTP match-engine module is crate-private and its three child modules are
-visible only within `routes::http`. This type-level boundary prevents external
-callers from constructing a standalone `RadixPath`; outside `#[cfg(test)]`, the
-only construction site is `initialize_internal` and the only read is
-`ordered_candidates` (called from `match_route`), both behind the engine's
-private `radix_paths`. The tests reach the field through the `#[cfg(test)]`
-`paths_for_test` accessor.
+The HTTP match-engine module is crate-private. The builder borrows each
+bound path from its route, computes ranks with the original registration
+index as the last tie-break, then drops the build records. Each frozen
+candidate holds only a route index, rank and prefix flag. The test-only
+`path_for_test` joins a frozen record to its owning route for inspection.
 
-Historically, the fully public module chain exposed `RadixPath` outside the
-crate, leaving the ranked-only invariant as a convention while `0` doubled as
-both "unassigned" and "highest precedence". That accidental API surface was
-removed once consumer searches confirmed that all match-engine users belong to
-`routes::http`. Splitting the struct into "pre-rank" and "ranked" types remains
-disproportionate for a single internal construction site. Revisit that if
-`RadixPath` ever gains a second construction site outside the engine.
+**4. The bucket table uses dense offsets**
 
-**4. The bucket table is dense, so it is a `Vec`, not a `HashMap`**
-
-Tree values are assigned by `initialize_internal` as a dense sequence starting
-at 1, so `tree_value_paths: Vec<Vec<u32>>` indexed by `tree_value - 1` replaces
-the `HashMap<u32, _>` hash lookup the old code did once per matched tree value.
-The index uses `checked_sub(1)` plus `get`, so a value outside the built range
-skips the bucket rather than panicking.
+Tree values start at 1. Candidates for value v occupy the contiguous range
+`offsets[v - 1]..offsets[v]` in the frozen pool. The pool index resolves the
+candidate after the request-time sort. It may differ from the original path
+index and cannot affect precedence because every rank is unique. Shape
+grouping preserves registration order inside each bucket. The builder checks
+route and candidate counts before narrowing indices to `u32`.
 
 **Historical attribution (not rerun for the new path key).** A throwaway review microbenchmark over the two loops (real
 SipHash map, real `cmp_precedence`, 80-byte `RadixPath`) — not committed, so the
@@ -153,8 +146,8 @@ Re-open this decision only if:
 - Route precedence gains a request-dependent input (for example, a runtime
   weight or a per-client override), which would break the "immutable snapshot"
   premise the whole rank rests on.
-- A snapshot can hold more than `u32::MAX` paths, overflowing `precedence_rank`
-  / `path_idx`.
+- A snapshot needs more than `u32::MAX` routes or paths, exceeding the checked
+  frozen representation.
 - Benchmarks (see `tasks/todo/radix-route-matching-benchmarks.md`) show the
   remaining candidate collection — not the ordering — dominates match cost.
 

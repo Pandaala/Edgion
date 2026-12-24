@@ -31,6 +31,13 @@ fn cmp_candidate(
         .then(path_idx_a.cmp(&path_idx_b))
 }
 
+/// Only the fields needed after ranking. The route owns the bound path.
+struct FrozenCandidate {
+    route_idx: u32,
+    precedence_rank: u32,
+    is_prefix_match: bool,
+}
+
 /// Radix tree based route matching engine.
 ///
 /// Uses a single `for_each_match_ext` tree traversal that visits both the matched
@@ -44,30 +51,12 @@ fn cmp_candidate(
 pub struct RadixRouteMatchEngine {
     tree: PathRadixTree,
     routes: Vec<Arc<HttpRouteRuleUnit>>,
-    /// All RadixPath instances (flattened from all routes)
-    radix_paths: Vec<RadixPath>,
-    /// Path indices grouped by tree value, indexed by `tree_value - 1`.
-    /// Tree values are dense and start at 1, so a flat vector replaces a hash
-    /// lookup on the request path.
-    tree_value_paths: Vec<Vec<u32>>,
+    /// Candidates for tree value v occupy offsets[v-1]..offsets[v].
+    offsets: Box<[u32]>,
+    candidates: Box<[FrozenCandidate]>,
 }
 
 impl RadixRouteMatchEngine {
-    /// Build a new RadixRouteMatchEngine with the given route runtimes
-    pub fn build(route_runtimes: Vec<Arc<HttpRouteRuleUnit>>) -> Result<Self, EdError> {
-        let mut engine = Self {
-            tree: PathRadixBuilder::new()
-                .freeze()
-                .expect("Failed to create empty radix tree"),
-            routes: Vec::new(),
-            radix_paths: Vec::new(),
-            tree_value_paths: Vec::new(),
-        };
-
-        engine.initialize_internal(route_runtimes)?;
-        Ok(engine)
-    }
-
     fn try_route_deep_match(
         &self,
         route_idx: usize,
@@ -128,9 +117,9 @@ impl RadixRouteMatchEngine {
             return Err(RouteNotFound());
         }
 
-        for (_, path_idx) in &candidates {
-            let radix_path = &self.radix_paths[*path_idx as usize];
-            if let Some(result) = self.try_route_deep_match(radix_path.route_idx, session, ctx, index, descent)? {
+        for (_, pool_idx) in &candidates {
+            let route_idx = self.candidates[*pool_idx as usize].route_idx as usize;
+            if let Some(result) = self.try_route_deep_match(route_idx, session, ctx, index, descent)? {
                 return Ok(result);
             }
         }
@@ -147,9 +136,9 @@ impl RadixRouteMatchEngine {
         ctx: &EdgionHttpContext,
         state: &mut DescentState,
     ) -> Result<Option<ChildHit>, EdError> {
-        for (_, path_idx) in &self.ordered_candidates(ctx.path()) {
-            let radix_path = &self.radix_paths[*path_idx as usize];
-            if let Some(hit) = descent::match_child_unit(&self.routes[radix_path.route_idx], session, ctx, state)? {
+        for (_, pool_idx) in &self.ordered_candidates(ctx.path()) {
+            let route_idx = self.candidates[*pool_idx as usize].route_idx as usize;
+            if let Some(hit) = descent::match_child_unit(&self.routes[route_idx], session, ctx, state)? {
                 return Ok(Some(hit));
             }
         }
@@ -163,7 +152,7 @@ impl RadixRouteMatchEngine {
     /// ordering can be exercised without a live `Session`; `match_route` adds
     /// only deep matching on top of this.
     ///
-    /// The returned pairs are `(precedence_rank, path_idx)`. The rank is a
+    /// The returned pairs are `(precedence_rank, pool_idx)`. The rank is a
     /// strict total order computed once at build time, so ordering here is a
     /// plain integer sort: no comparator call, no `String` comparison, and no
     /// lookup into `self.routes`.
@@ -174,18 +163,15 @@ impl RadixRouteMatchEngine {
             let Some(bucket_idx) = (tree_value as usize).checked_sub(1) else {
                 return;
             };
-            let Some(path_indices) = self.tree_value_paths.get(bucket_idx) else {
+            let Some(&[start, end]) = self.offsets.get(bucket_idx..=bucket_idx + 1) else {
                 return;
             };
-            for &path_idx in path_indices {
-                if let Some(radix_path) = self.radix_paths.get(path_idx as usize) {
-                    if !radix_path.is_prefix_match && match_kind != PathMatchKind::FullyConsumed {
-                        continue;
-                    }
-                    if radix_path.is_prefix_match && match_kind == PathMatchKind::PartialSegment {
-                        continue;
-                    }
-                    candidates.push((radix_path.precedence_rank, path_idx));
+            for idx in start..end {
+                let candidate = &self.candidates[idx as usize];
+                if match_kind == PathMatchKind::FullyConsumed
+                    || (candidate.is_prefix_match && match_kind == PathMatchKind::SegmentBoundary)
+                {
+                    candidates.push((candidate.precedence_rank, idx));
                 }
             }
         });
@@ -194,10 +180,14 @@ impl RadixRouteMatchEngine {
         candidates
     }
 
-    fn initialize_internal(&mut self, route_runtimes: Vec<Arc<HttpRouteRuleUnit>>) -> Result<(), EdError> {
+    /// Rank in registration order before grouping by path shape. This keeps
+    /// the final tie-break independent of the frozen pool's physical order.
+    pub fn build(route_runtimes: Vec<Arc<HttpRouteRuleUnit>>) -> Result<Self, EdError> {
+        let overflow = || EdError::InternalError("Too many HTTP radix candidates".into());
+        u32::try_from(route_runtimes.len()).map_err(|_| overflow())?;
         let mut builder = PathRadixBuilder::new();
-        let mut total_paths = 0usize;
-        let mut next_tree_value = 1usize;
+        let mut paths = Vec::with_capacity(route_runtimes.len());
+        let mut buckets: Vec<SmallVec<[u32; 1]>> = Vec::new();
         let mut path_to_value: HashMap<PathRadixKey, usize> = HashMap::new();
 
         for (route_idx, runtime) in route_runtimes.iter().enumerate() {
@@ -206,6 +196,9 @@ impl RadixRouteMatchEngine {
                     continue;
                 }
 
+                if paths.len() == u32::MAX as usize {
+                    return Err(overflow());
+                }
                 let radix_path = RadixPath::new(path, route_idx, is_prefix);
                 let tree_key = radix_path.tree_key();
                 // One tree value per matching shape; authored candidates retain
@@ -217,43 +210,54 @@ impl RadixRouteMatchEngine {
                 let tree_value = if let Some(&existing_value) = path_to_value.get(&shape) {
                     existing_value
                 } else {
-                    let new_value = next_tree_value;
+                    let new_value = buckets.len() + 1;
                     builder.insert(tree_key, new_value).map_err(|e: PathRadixError| {
                         EdError::InternalError(format!("Failed to insert path '{}' into radix tree: {}", tree_key, e))
                     })?;
                     path_to_value.insert(shape, new_value);
-                    next_tree_value += 1;
+                    buckets.push(SmallVec::new());
                     new_value
                 };
 
-                let path_idx = self.radix_paths.len() as u32;
-                self.radix_paths.push(radix_path);
-                let bucket_idx = tree_value - 1;
-                if self.tree_value_paths.len() <= bucket_idx {
-                    self.tree_value_paths.resize(bucket_idx + 1, Vec::new());
-                }
-                self.tree_value_paths[bucket_idx].push(path_idx);
-
-                total_paths += 1;
+                buckets[tree_value - 1].push(paths.len() as u32);
+                paths.push(radix_path);
             }
-
-            self.routes.push(runtime.clone());
         }
 
-        self.tree = builder
+        drop(path_to_value);
+        let tree = builder
             .freeze()
             .map_err(|e: PathRadixError| EdError::InternalError(format!("Failed to freeze radix tree: {}", e)))?;
+        Self::assign_precedence_ranks(&mut paths, &route_runtimes);
 
-        self.assign_precedence_ranks();
+        let mut offsets = Vec::with_capacity(buckets.len() + 1);
+        let mut candidates = Vec::with_capacity(paths.len());
+        offsets.push(0);
+        for bucket in buckets {
+            for idx in bucket {
+                let path = &paths[idx as usize];
+                candidates.push(FrozenCandidate {
+                    route_idx: path.route_idx as u32,
+                    precedence_rank: path.precedence_rank,
+                    is_prefix_match: path.is_prefix_match,
+                });
+            }
+            offsets.push(candidates.len() as u32);
+        }
 
         tracing::info!(
             component = "radix_engine",
-            routes = self.routes.len(),
-            paths = total_paths,
-            tree_entries = self.tree_value_paths.len(),
+            routes = route_runtimes.len(),
+            paths = candidates.len(),
+            tree_entries = offsets.len() - 1,
             "initialized"
         );
-        Ok(())
+        Ok(Self {
+            tree,
+            routes: route_runtimes,
+            offsets: offsets.into_boxed_slice(),
+            candidates: candidates.into_boxed_slice(),
+        })
     }
 
     /// Order the whole candidate set once and store each path's rank.
@@ -263,22 +267,22 @@ impl RadixRouteMatchEngine {
     /// Because [`cmp_candidate`] is a strict total order, sorting any subset of
     /// candidates by the resulting rank yields exactly the order a direct
     /// comparator sort would produce.
-    fn assign_precedence_ranks(&mut self) {
-        let mut ordered: Vec<u32> = (0..self.radix_paths.len() as u32).collect();
+    fn assign_precedence_ranks(paths: &mut [RadixPath<'_>], routes: &[Arc<HttpRouteRuleUnit>]) {
+        let mut ordered: Vec<u32> = (0..paths.len() as u32).collect();
         ordered.sort_unstable_by(|a, b| {
-            let pa = &self.radix_paths[*a as usize];
-            let pb = &self.radix_paths[*b as usize];
+            let pa = &paths[*a as usize];
+            let pb = &paths[*b as usize];
             cmp_candidate(
                 pa.specificity,
-                &self.routes[pa.route_idx].specificity,
+                &routes[pa.route_idx].specificity,
                 *a,
                 pb.specificity,
-                &self.routes[pb.route_idx].specificity,
+                &routes[pb.route_idx].specificity,
                 *b,
             )
         });
         for (rank, path_idx) in ordered.into_iter().enumerate() {
-            self.radix_paths[path_idx as usize].precedence_rank = rank as u32;
+            paths[path_idx as usize].precedence_rank = rank as u32;
         }
     }
 }
@@ -294,8 +298,8 @@ impl Default for RadixRouteMatchEngine {
         Self {
             tree,
             routes: Vec::new(),
-            radix_paths: Vec::new(),
-            tree_value_paths: Vec::new(),
+            offsets: Box::new([0]),
+            candidates: Box::default(),
         }
     }
 }

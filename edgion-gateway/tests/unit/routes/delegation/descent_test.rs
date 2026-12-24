@@ -383,6 +383,46 @@ async fn per_level_precedence_root_b_beats_child_exact() {
 }
 
 #[tokio::test]
+async fn interleaved_radix_candidates_fall_through_method_and_header_at_both_levels() {
+    // The /api/items bucket contains rules 0, 2 and 3. Treating a pool
+    // index as a route index would incorrectly select the unrelated rule 1.
+    let rules = vec![
+        rule(
+            json!([{"path": {"type": "Exact", "value": "/api/items"}, "method": "POST"}]),
+            svc(),
+        ),
+        rule(exact("/api/other"), svc()),
+        rule(
+            json!([{"path": {"type": "Exact", "value": "/api/items"},
+            "headers": [{"type": "Exact", "name": "x-tenant", "value": "blue"}]}]),
+            svc(),
+        ),
+        rule(exact("/api/items"), svc()),
+    ];
+    let direct = route("pool-direct", Some(18761), &[], rules.clone());
+    let parent = route(
+        "pool-parent",
+        Some(18762),
+        &[],
+        vec![rule(prefix("/api"), delegate_to("pool-child"))],
+    );
+    let child = route("pool-child", None, &["pool-parent"], rules);
+    let (_direct_mgr, direct_table) = publish(18761, &[&direct]);
+    let (_child_mgr, child_table) = publish(18762, &[&parent, &child]);
+
+    for (table, leaf, ancestors) in [
+        (&direct_table, "pool-direct", &[][..]),
+        (&child_table, "pool-child", &["pool-parent"][..]),
+    ] {
+        for (tenant, expected) in [("blue", 2), ("green", 3)] {
+            let (result, _) = run(table, "/api/items", &[("x-tenant", tenant)]).await;
+            assert_eq!(Some(chain(&result.unwrap())), hit(leaf, expected, ancestors));
+        }
+        assert_eq!(matched(table, "/api/other").await, hit(leaf, 1, ancestors));
+    }
+}
+
+#[tokio::test]
 async fn backtrack_to_ordinary_sibling_on_subtree_miss() {
     let a = route(
         "bt-a",

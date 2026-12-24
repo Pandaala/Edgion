@@ -299,7 +299,7 @@ fn delegating_candidate_ranks_by_its_own_path_in_the_root_engine() {
         .ordered_candidates_for_test("/api/users/deep")
         .iter()
         .map(|(_, path_idx)| {
-            let unit = &engine.routes[engine.paths_for_test()[*path_idx as usize].route_idx];
+            let unit = &engine.routes[engine.path_for_test(*path_idx).route_idx];
             (unit.matched_info.rsc.name.as_str(), unit.delegate.is_some())
         })
         .collect();

@@ -51,9 +51,9 @@ impl PathSpecificity {
 
 /// Compiled route path pattern for radix tree matching.
 #[derive(Debug)]
-pub struct RadixPath {
+pub struct RadixPath<'a> {
     /// Listener-normalized path, including the PathPrefix trailing slash rule.
-    pub normalized: String,
+    pub normalized: &'a str,
     /// Path precedence input used only when assigning the snapshot's ranks.
     pub specificity: PathSpecificity,
     /// Whether this is a prefix match (true) or exact match (false)
@@ -64,24 +64,24 @@ pub struct RadixPath {
     ///
     /// `RadixPath::new` cannot compute this: the rank depends on every other
     /// path in the same snapshot. It is left at 0 here and filled in by
-    /// `RadixRouteMatchEngine::initialize_internal` once all paths are known,
+    /// `RadixRouteMatchEngine::build` once all paths are known,
     /// so only read it through a fully built engine.
     pub precedence_rank: u32,
 }
 
-impl RadixPath {
+impl<'a> RadixPath<'a> {
     /// Create a new RadixPath from a path pattern.
     ///
     /// # Arguments
     /// * `path` - The path pattern (e.g., "/users/:id/profile")
     /// * `route_idx` - Index of the associated route
     /// * `is_prefix` - Whether this is a prefix match pattern
-    pub fn new(path: &str, route_idx: usize, is_prefix: bool) -> Self {
+    pub fn new(path: &'a str, route_idx: usize, is_prefix: bool) -> Self {
         let is_prefix_match = is_prefix;
 
         // Paths have already been bound to the listener policy. A second
         // canonicalization could collapse meaningful empty segments.
-        let normalized = path.to_owned();
+        let normalized = path;
 
         // Validate path starts with '/'
         if !normalized.starts_with('/') && !normalized.is_empty() {
@@ -93,7 +93,7 @@ impl RadixPath {
             tracing::warn!("Path contains empty parameter name: '{}'", path);
         }
 
-        let specificity = PathSpecificity::new(&normalized, !is_prefix_match);
+        let specificity = PathSpecificity::new(normalized, !is_prefix_match);
 
         Self {
             normalized,
@@ -107,7 +107,7 @@ impl RadixPath {
     /// Get the path to use for radix tree insertion.
     /// This returns the normalized path.
     pub fn tree_key(&self) -> &str {
-        &self.normalized
+        self.normalized
     }
 }
 

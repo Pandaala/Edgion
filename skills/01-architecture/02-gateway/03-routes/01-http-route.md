@@ -32,14 +32,14 @@ edgion-gateway/src/routes/http/
 
 `RadixRouteMatchEngine` implements Exact and Prefix path matching via an immutable radix tree:
 
-1. **Build phase** (`build`): iterate every `HttpRouteRuleUnit`, create a `RadixPath` per path, insert into `PathRadixBuilder`, `freeze()` into an immutable `PathRadixTree`, and finally rank every candidate once (`assign_precedence_ranks`) into `RadixPath::precedence_rank`.
+1. **Build phase** (`build`): iterate every `HttpRouteRuleUnit`, create a `RadixPath` per path, insert into `PathRadixBuilder`, `freeze()` into an immutable `PathRadixTree`, and finally rank every candidate once (`assign_precedence_ranks`) into `RadixPath::precedence_rank`. Freeze candidates by matching shape only after ranking in registration order. A single contiguous pool retains the route index, rank and prefix flag. Adjacent offsets delimit each bucket.
 2. **Match phase** (`match_route`):
-   - Call `tree.match_all_ext(path)` to obtain all candidates and their `PathMatchKind` in one pass.
+   - Call `tree.for_each_match_ext` to visit candidates and their `PathMatchKind` in one pass. Static trees follow a single path without a DFS stack. Trees with parameter edges preserve depth-first backtracking.
    - Filter: Exact accepts only `FullyConsumed`; Prefix accepts `FullyConsumed` or `SegmentBoundary`.
    - Order candidates by the build-time `precedence_rank` (a plain integer sort). The rank encodes `PathSpecificity` descending, then the full Gateway API priority chain via `MatchSpecificity::cmp_precedence()` (method → headers → query params → timestamp → name → rule/match index), then `path_idx`.
    - Run `deep_match` on candidates in turn; the first that passes is the final match.
 
-Core fields of `RadixPath`:
+Build-only fields of `RadixPath` (the normalized path borrows from the route):
 
 | Field | Description |
 |-------|-------------|

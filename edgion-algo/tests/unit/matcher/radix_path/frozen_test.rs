@@ -331,3 +331,57 @@ fn static_child_lookup_preserves_dfs_results_across_fanouts() {
         assert!(tree.match_all("/other/a").is_empty());
     }
 }
+
+#[test]
+fn static_walk_preserves_dfs_values_kinds_and_order() {
+    // The fixed ':' and 'o' children plus two or three letters exercise
+    // the switch from linear search (4 children) to binary search (5).
+    for extra in [0, 1, 2, 3, 4, 5, 26] {
+        let mut builder = PathRadixBuilder::new();
+        for (idx, key) in ["/", "/api", "/api/", "/api/orders", "/api/::id", "/api", "/api"]
+            .iter()
+            .enumerate()
+        {
+            builder.insert(key, idx + 1).unwrap();
+        }
+        for i in 0..extra {
+            builder
+                .insert(&format!("/api/{}-item", char::from(b'a' + i)), 10 + i as usize)
+                .unwrap();
+        }
+        let tree = builder.freeze().unwrap();
+        assert!(!tree.has_params);
+        if matches!(extra, 2 | 3) {
+            assert!(tree
+                .nodes
+                .iter()
+                .any(|node| node.children_count == u16::from(extra) + 2));
+        }
+        for key in [
+            "",
+            "/",
+            "/x",
+            "/api",
+            "/apix",
+            "/api/",
+            "/api//",
+            "/api/:id",
+            "/api/orders",
+            "/api/orders/a",
+            "/api/ordersX",
+            "/api/a-item",
+            "/api/b-item/tail",
+            "/api/c-item",
+            "/api/d-item",
+            "/api/z-item/tail",
+        ] {
+            let mut expected = Vec::new();
+            tree.visit_with_params(key, |v, k| expected.push((v, k)));
+            assert_eq!(tree.match_all_ext(key).as_slice(), expected, "{extra} {key}");
+            assert!(tree.match_all(key).iter().copied().eq(expected.iter().map(|p| p.0)));
+        }
+    }
+    let mut builder = PathRadixBuilder::new();
+    builder.insert("/a/b/c/:id", 1).unwrap();
+    assert!(builder.freeze().unwrap().has_params);
+}

@@ -375,9 +375,9 @@ fn parameter_aliases_survive_full_and_incremental_publication() {
         let candidates = engine.ordered_candidates_for_test("/users/value");
         assert_eq!(candidates.len(), aliases);
         for (i, (_, idx)) in candidates.iter().enumerate() {
-            let path = &engine.paths_for_test()[*idx as usize];
+            let path = &engine.path_for_test(*idx);
             assert_eq!(path.normalized, format!("/users/:p{i:03}"));
-            let params = crate::ctx::parse_path_params(&path.normalized, "/users/value");
+            let params = crate::ctx::parse_path_params(path.normalized, "/users/value");
             assert_eq!(params.get(&format!("p{i:03}")).map(String::as_str), Some("value"));
         }
         assert_eq!(engine.ordered_candidates_for_test("/users/:literal").len(), aliases + 1);
@@ -428,7 +428,7 @@ fn parameter_aliases_survive_full_and_incremental_publication() {
     let engine = mixed.hosts.get(&pattern).unwrap().match_engine.as_ref().unwrap();
     let descendants = engine.ordered_candidates_for_test("/users/value/child");
     assert_eq!(descendants.len(), 1);
-    assert!(engine.paths_for_test()[descendants[0].1 as usize].is_prefix_match);
+    assert!(engine.path_for_test(descendants[0].1).is_prefix_match);
 }
 
 /// Routes sharing one hostname whose paths overlap and which differ across
@@ -497,6 +497,7 @@ fn engine_ranks_reproduce_direct_candidate_ordering() {
 
     // Direct comparison of the current ordering contract.
     let mut expected: Vec<usize> = (0..paths.len()).collect();
+    expected.sort_by_key(|idx| paths[*idx].route_idx);
     expected.sort_by(|a, b| {
         let (pa, pb) = (&paths[*a], &paths[*b]);
         pb.specificity.cmp(&pa.specificity).then_with(|| {
@@ -530,7 +531,7 @@ fn engine_filters_and_orders_candidates_for_a_request_path() {
         engine
             .ordered_candidates_for_test(path)
             .iter()
-            .map(|(_, path_idx)| paths[*path_idx as usize].normalized.clone())
+            .map(|(_, path_idx)| paths[*path_idx as usize].normalized.to_owned())
             .collect()
     };
 
@@ -602,6 +603,31 @@ fn tied_candidates_from_a_duplicate_hostname_keep_build_order() {
         .map(|(_, path_idx)| *path_idx)
         .collect();
     assert_eq!(ordered, vec![0, 1]);
+}
+
+#[test]
+fn frozen_buckets_preserve_interleaved_route_indices_and_ties() {
+    let mut units = named_units(vec![
+        named_route("first", "Exact", "/api/items"),
+        named_route("second", "PathPrefix", "/api"),
+        named_route("third", "PathPrefix", "/api/items"),
+    ]);
+    units.sort_by(|a, b| a.specificity.route_key.cmp(&b.specificity.route_key));
+    // Repeat non-adjacent registrations. The frozen pool and route indices
+    // must differ, and the complete match spills beyond eight candidates.
+    let routes = units.iter().cycle().take(12).cloned().collect();
+    let engine = RadixRouteMatchEngine::build(routes).unwrap();
+    let route_indices = |request| {
+        engine
+            .ordered_candidates_for_test(request)
+            .into_iter()
+            .map(|(_, idx)| engine.path_for_test(idx).route_idx)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(route_indices("/api/items"), [0, 3, 6, 9, 2, 5, 8, 11, 1, 4, 7, 10]);
+    assert_eq!(route_indices("/api/items/42"), [2, 5, 8, 11, 1, 4, 7, 10]);
+    assert_eq!(route_indices("/api/itemsX"), [1, 4, 7, 10]);
+    assert!(route_indices("/apiX").is_empty());
 }
 
 /// Two routes declaring the same normalized path share one radix tree value,
@@ -866,7 +892,7 @@ fn named_order(engine: &RadixRouteMatchEngine, units: &[Arc<HttpRouteRuleUnit>],
         .ordered_candidates_for_test(request)
         .iter()
         .map(|(_, path_idx)| {
-            let path = &engine.paths_for_test()[*path_idx as usize];
+            let path = &engine.path_for_test(*path_idx);
             units[path.route_idx].specificity.route_key.clone()
         })
         .collect()
@@ -1049,11 +1075,7 @@ fn equivalent_prefix_spellings_fall_through_non_path_precedence() {
         let indices: Vec<_> = engine
             .ordered_candidates_for_test("/abc")
             .iter()
-            .map(|(_, index)| {
-                units[engine.paths_for_test()[*index as usize].route_idx]
-                    .specificity
-                    .rule_index
-            })
+            .map(|(_, index)| units[engine.path_for_test(*index).route_idx].specificity.rule_index)
             .collect();
         assert_eq!(indices, [0, 1]);
         units.reverse();
@@ -1213,7 +1235,7 @@ fn renamed_parameters_fall_through_rule_match_and_final_path_indices() {
             .ordered_candidates_for_test("/a/b")
             .iter()
             .map(|(_, idx)| {
-                let spec = &units[engine.paths_for_test()[*idx as usize].route_idx].specificity;
+                let spec = &units[engine.path_for_test(*idx).route_idx].specificity;
                 (spec.rule_index, spec.match_index, *idx)
             })
             .collect();
@@ -1251,7 +1273,7 @@ fn named_path_rebuild_preserves_old_snapshot_and_updated_capture_names() {
     assert_eq!(named_order(&new, &new_units, "/a/b"), expected);
     for (engine, name) in [(&old, "x"), (&new, "customerIdentifier")] {
         let first = engine.ordered_candidates_for_test("/a/b")[0].1;
-        let pattern = &engine.paths_for_test()[first as usize].normalized;
+        let pattern = engine.path_for_test(first).normalized;
         let captures = crate::ctx::parse_path_params(pattern, "/a/b");
         assert_eq!(captures.len(), 1);
         assert_eq!(captures.get(name).map(String::as_str), Some("b"));
