@@ -1193,11 +1193,6 @@ fn analyze_valid_module(bytes: &[u8], report: &mut CompatibilityReport, limits: 
         } else {
             None
         };
-        report.exports.push(ExportInfo {
-            name: export.name.to_string(),
-            kind: export_kind(export.kind).to_string(),
-            signature: signature.clone(),
-        });
         if export.name.starts_with(ABI_MARKER_PREFIX) {
             report.abi_markers.push(export.name.to_string());
             if !is_function_export_kind(export.kind) {
@@ -1215,13 +1210,13 @@ fn analyze_valid_module(bytes: &[u8], report: &mut CompatibilityReport, limits: 
             }
         }
         if let Some(profile) = HOOKS.iter().find(|hook| hook.name == export.name) {
-            match signature {
+            match signature.as_ref() {
                 Some(actual) => {
-                    if matches_profile(&actual, profile.params, profile.results) {
+                    if matches_profile(actual, profile.params, profile.results) {
                         report.hooks.push(HookInfo {
                             name: export.name.to_string(),
                             support: profile.support,
-                            signature: actual,
+                            signature: actual.clone(),
                         });
                         if export.name == "proxy_on_response_trailers" {
                             report.warnings.push(CompatibilityIssue {
@@ -1253,6 +1248,11 @@ fn analyze_valid_module(bytes: &[u8], report: &mut CompatibilityReport, limits: 
                 format!("unknown proxy-wasm hook export `{}`", export.name),
             );
         }
+        report.exports.push(ExportInfo {
+            name: export.name.to_string(),
+            kind: export_kind(export.kind).to_string(),
+            signature,
+        });
     }
     validate_markers(report);
 }

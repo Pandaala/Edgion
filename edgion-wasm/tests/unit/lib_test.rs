@@ -460,6 +460,50 @@ fn marker_and_hook_exports_must_be_functions_with_exact_signatures() {
 }
 
 #[test]
+fn export_inventory_preserves_signatures_and_order_across_diagnostics() {
+    let report = analyze_wat(
+        r#"(module
+                (func (export "helper") (param i64) (result i64) local.get 0)
+                (func (export "proxy_on_tick") (param i32))
+                (func (export "proxy_on_request_headers") (param i64))
+                (func (export "proxy_abi_version_0_2_0") (param i32))
+            )"#,
+    );
+    assert!(!report.compatible);
+    assert_eq!(
+        report
+            .exports
+            .iter()
+            .map(|export| export.name.as_str())
+            .collect::<Vec<_>>(),
+        ["helper", "proxy_on_tick", "proxy_on_request_headers", ABI_0_2_0]
+    );
+    let helper = report.exports[0].signature.as_ref().expect("function signature");
+    assert_eq!(helper.params, ["i64"]);
+    assert_eq!(helper.results, ["i64"]);
+    assert_eq!(report.hooks.len(), 1);
+    assert_eq!(report.hooks[0].name, "proxy_on_tick");
+    assert_eq!(report.hooks[0].signature.params, ["i32"]);
+    assert_eq!(report.exports[1].signature.as_ref(), Some(&report.hooks[0].signature));
+    assert_eq!(
+        report.exports[2].signature.as_ref().expect("rejected hook").params,
+        ["i64"]
+    );
+    assert_eq!(
+        report.exports[3].signature.as_ref().expect("invalid marker").params,
+        ["i32"]
+    );
+    assert_eq!(report.abi_markers, [ABI_0_2_0]);
+    assert_eq!(
+        report.errors.iter().map(|issue| issue.code).collect::<Vec<_>>(),
+        [
+            CompatibilityCode::HookSignatureMismatch,
+            CompatibilityCode::InvalidAbiMarker
+        ]
+    );
+}
+
+#[test]
 fn report_json_shape_is_stable() {
     let report = analyze_wat(r#"(module (func (export "proxy_abi_version_0_2_0")))"#);
     let value = serde_json::to_value(report).expect("report serializes");

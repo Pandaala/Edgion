@@ -16,6 +16,7 @@ before applying a decision to current code.
 - [Request execution, process-wide instance admission and attached response lifecycle](regression-guards/request-execution-lifecycle.md)
 
 - [Terminal-safe inspection text](regression-guards/terminal-safe-inspection.md)
+- [Export signature ownership in compatibility reports](regression-guards/export-signature-ownership.md)
 - [Explicit Go SDK selection for fixture builds](regression-guards/sdk-build-toolchain-selection.md)
 
 - [Buffer ranges own their snapshot before guest allocation](regression-guards/buffer-range-snapshot-before-guest-allocation.md)
