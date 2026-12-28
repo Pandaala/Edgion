@@ -97,11 +97,26 @@ shim for that pre-release persisted shape. Malformed or retired envelopes suppre
 status persistence while local processing continues. The accepted cost of retaining
 foreign entries is manual cleanup when deployment identities accumulate.
 
-Current implementation verification: Controller resource_processor 832 passed,
+Historical controller-name migration checks: Controller resource_processor 832 passed,
 configuration 42 passed, Kubernetes configuration center 74 passed; resource
 envelope/CRD tests 5 passed and shared-wrapper tests 2 passed. Three sequential
 Controller all-target compile checks, formatting and diff whitespace checks passed.
 No live Kubernetes, workspace or Clippy result is implied by these targeted runs.
+
+## Decoding and opaque fallback
+
+`IMPROVE-RESOURCES-01` (confirmed, fixed) removed a full JSON tree clone from
+each decode branch in `edgion-resources/src/resources/common/controller_status.rs`.
+`ControllerStatus<T>::deserialize` reads the native payload or controller envelope
+from `&value`. Mixed shapes, typed decode failures and envelopes above 32 entries
+retain the original JSON value in `Opaque`. The count check still follows typed
+decoding. Owned fields and the initial JSON tree still require storage.
+
+The resource tests passed for `--lib controller_status` (4), `current_status_transport`
+(3) and `flat_status_envelope` (5). They cover typed and opaque round trips,
+including ordered LinkSys observations at 32 and complete fallback at 33.
+Source inspection verifies removal of both clones. Recheck both branches when
+changing payload deserializers or fallback ownership.
 
 ## Re-evaluation
 

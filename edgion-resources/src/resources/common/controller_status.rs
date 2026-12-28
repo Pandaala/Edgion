@@ -136,7 +136,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for ControllerStatus<T> {
                 if object.len() != 1 {
                     return Ok(Self::Opaque(value));
                 }
-                let Ok(envelope) = serde_json::from_value::<ControllerEnvelope<T>>(value.clone()) else {
+                let Ok(envelope) = ControllerEnvelope::<T>::deserialize(&value) else {
                     return Ok(Self::Opaque(value));
                 };
                 if envelope.controllers.len() > MAX_CONTROLLER_OBSERVATIONS {
@@ -145,9 +145,10 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for ControllerStatus<T> {
                 return Ok(Self::Partitioned(envelope.controllers));
             }
         }
-        serde_json::from_value(value.clone())
-            .map(Self::Native)
-            .or(Ok(Self::Opaque(value)))
+        Ok(match T::deserialize(&value) {
+            Ok(status) => Self::Native(status),
+            Err(_) => Self::Opaque(value),
+        })
     }
 }
 
