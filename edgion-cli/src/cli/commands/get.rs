@@ -244,8 +244,8 @@ async fn list_all_paginated(
                 printed_rows |= count > 0;
             }
             OutputFormat::Json | OutputFormat::Yaml => {
-                if let Some(items) = data.get("data").and_then(|d| d.as_array()) {
-                    accumulated_items.extend(items.iter().cloned());
+                if let Some(items) = data.get_mut("data").and_then(Value::as_array_mut) {
+                    accumulated_items.append(items);
                 }
             }
         }
