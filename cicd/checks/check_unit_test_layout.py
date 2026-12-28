@@ -30,6 +30,8 @@ INCLUDE = re.compile(r'include!\s*\(\s*"([^"]+)"\s*\)\s*;')
 MODULE = re.compile(r"(?:pub\s*(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z_0-9]*)\s*([;{])")
 TEST = re.compile(r"#\s*\[\s*(?:(?:tokio|async_std)\s*::\s*)?test\b")
 USE = re.compile(r"(?:pub\s*(?:\([^)]*\))?\s+)?use\s+")
+CHAR_LITERAL = re.compile(r"(?:b)?'(?:\\.|[^'\\\n])'")
+STRING_START = re.compile(r'(?:b|br|r)?(#+)?"')
 ASSOCIATED_ITEM = re.compile(
     r"(?:pub\s*(?:\([^)]*\))?\s+)?(?:(?:async|const)\s+)?(?:fn|const)\s+([A-Za-z_][A-Za-z_0-9]*)\b"
 )
@@ -396,16 +398,16 @@ def mask_non_code(text: str) -> str:
             blank(i, end)
             i = end
         else:
-            char = re.match(r"(?:b)?'(?:\\.|[^'\\\n])'", text[i:])
+            char = CHAR_LITERAL.match(text, i)
             if char:
-                blank(i, i + char.end())
-                i += char.end()
+                blank(i, char.end())
+                i = char.end()
                 continue
-            raw = re.match(r'(?:b|br|r)?(#+)?"', text[i:])
+            raw = STRING_START.match(text, i)
             if raw:
                 hashes = raw.group(1) or ""
                 end_marker = '"' + hashes
-                start = i + raw.end()
+                start = raw.end()
                 end = text.find(end_marker, start)
                 end = n if end < 0 else end + len(end_marker)
                 if not hashes and text[i] not in "r":

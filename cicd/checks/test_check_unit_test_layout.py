@@ -11,6 +11,26 @@ layout = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(layout)
 
 
+class MaskTests(unittest.TestCase):
+    def test_code_scan_does_not_slice_remaining_source(self):
+        class NoSuffix(str):
+            def __getitem__(self, key):
+                if isinstance(key, slice) and key.start and key.stop is None:
+                    raise AssertionError("Unexpected source suffix copy")
+                return super().__getitem__(key)
+
+        source = NoSuffix("let x = 1;" * 100)
+        self.assertEqual(layout.mask_non_code(source), source)
+
+    def test_mask_preserves_offsets_and_lifetimes(self):
+        prefix = "fn f<'a>(s: &'a str) { "
+        suffix = "; use_value(s); }"
+        for token in ("""b'"'""", r"'\''", r'"a\"b"', 'br##"a"#\nb"##', '/* a /* b */\nc */'):
+            with self.subTest(token=token):
+                masked = "".join("\n" if c == "\n" else " " for c in token)
+                self.assertEqual(layout.mask_non_code(prefix + token + suffix), prefix + masked + suffix)
+
+
 class LayoutTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
