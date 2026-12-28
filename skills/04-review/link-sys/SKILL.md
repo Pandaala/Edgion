@@ -11,6 +11,7 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [Controller-managed OAuth2 renewal and outage limits](intentional-design/credential-source-renewal-availability.md)
 - [Redis TLS endpoint matching and the per-connector exception](intentional-design/redis-tls-endpoint-identity.md)
 - [Provider-owned runtime and simple removal](intentional-design/provider-owned-runtime-and-simple-removal.md)
 
