@@ -182,6 +182,16 @@ fn city_fixture_readback_matches_address_map() {
 }
 
 #[test]
+fn city_schema_bounds_subdivisions_before_projection() {
+    // Exercise the City schema independently of the binary MMDB decoder.
+    let record = |count| serde_json::json!({ "subdivisions": vec![serde_json::json!({}); count] }).to_string();
+    let at_limit = record(32);
+    let city = serde_json::from_str::<geoip2::City<'_>>(&at_limit).unwrap();
+    assert_eq!(city.subdivisions.len(), 32);
+    assert!(serde_json::from_str::<geoip2::City<'_>>(&record(33)).is_err());
+}
+
+#[test]
 fn country_fixture_readback_matches_address_map() {
     let path = fixture_path("edgion-test-country.mmdb");
     // SAFETY: the fixture file is a static test asset that is never modified

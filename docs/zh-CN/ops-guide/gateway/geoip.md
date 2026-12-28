@@ -336,6 +336,10 @@ denyRuleGroups:
 - **`failOpen: true`** —— 插件**不表态**：HTTP 会让请求原样通过；L4 会让连接继续交给下一个
   Stream 插件。
 
+当规则需要查询地理位置时，如果单条 MMDB 记录的 `subdivisions` 数组超过 32 项，或该记录超出解码器的资源限制，
+本次查询会返回 `GeoLookup::Failed`，插件按 `failOpen` 处理。使用自建数据库时，即使规则只匹配国家，
+也请检查这项限制。
+
 仅含 IPv4（或覆盖不完整）的数据库对原生 IPv6 地址返回 MMDB 输入错误时，结果是 `Failed` 而不是
 `NotFound`，因此走 `failOpen`，而不是普通的规则未命中。官方 GeoLite2 一类的库包含 IPv6。
 IPv4-mapped 对端会在查询前规范化成 IPv4。

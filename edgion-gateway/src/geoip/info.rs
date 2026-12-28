@@ -62,7 +62,7 @@ pub fn normalize_addr(ip: IpAddr) -> IpAddr {
 
 /// Project an MMDB City record onto `GeoInfo` using the pinned field choices.
 ///
-/// The field shapes below are those of `maxminddb` 0.30, verified against the
+/// The field shapes below are those of `maxminddb` 0.31, verified against the
 /// working fixture readback test: `country` / `continent` / `city` / `location`
 /// are plain (non-`Option`) sub-structs whose leaves are `Option`, `subdivisions`
 /// is a `Vec`, and localized names are a typed struct with an `english` field

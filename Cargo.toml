@@ -83,7 +83,7 @@ futures = "0.3.31"
 
 # Serialization / schema
 serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0", features = ["raw_value"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 yaml_serde = "0.10.7"
 serde_ignored = "0.1.14"
 schemars = "=1.2.3"
@@ -96,7 +96,7 @@ mime = "0.3.17"
 
 # Kubernetes
 # Members enable client, runtime or derive according to their ownership.
-kube = { version = "4.2.0", default-features = false }
+kube = { version = "4.2.1", default-features = false }
 k8s-openapi = { version = "0.28.0", features = ["v1_34", "schemars"] }
 
 # gRPC / protobuf
@@ -143,7 +143,7 @@ tower = { version = "0.5", features = ["util"] }
 tokio-tungstenite = "0.29"
 proxy-header = "0.1.2"
 percent-encoding = "2.3"
-cookie = "0.18.1"
+cookie = "0.18.3"
 
 # Storage / datastores
 # `tls-rustls-webpki-roots` only selects redis-rs's unused default store: Edgion always
@@ -214,14 +214,14 @@ rpds = "1.2.1"
 smallvec = "1.15"
 regex = "1.12"
 regex-automata = "0.4"
-url = "2"
+url = "2.5.9"
 rand = "0.9"
 nom = "7"
 notify = "8.2"
 walkdir = "2"
 
 # WebAssembly runtime for the Wasm HTTP plugin (proxy-wasm host)
-wasmtime = { version = "49.0.5", default-features = false, features = [
+wasmtime = { version = "50.0.5", default-features = false, features = [
     "anyhow",
     "async",
     "backtrace",
@@ -264,7 +264,7 @@ hickory-resolver = { version = "0.26.1", default-features = false, features = ["
 # `mmap` feature enables `Reader::open_mmap` for zero-copy database loading.
 # Pinned to >=0.27 (RUSTSEC-2025-0132: `open_mmap` was unsoundly marked safe
 # below 0.27, since remapping while the file is modified on disk is UB).
-maxminddb = { version = "0.30", features = ["mmap"] }
+maxminddb = { version = "0.31.0", features = ["mmap"] }
 # Backs maxminddb's mmap feature; pinned explicitly since the gateway also
 # opens the fixture directly via `open_mmap` in tests.
 memmap2 = "0.9"

@@ -89,7 +89,7 @@ impl GeoIpProvider {
     /// Memory-map `path` and swap it in. Never panics; never exits.
     #[cfg(feature = "geoip")]
     pub fn load_from(&self, path: &Path) -> Result<(), String> {
-        // SAFETY: `open_mmap` is unsafe in maxminddb 0.30 because a concurrent
+        // SAFETY: `open_mmap` is unsafe because a concurrent
         // in-place rewrite of the mapped file causes SIGBUS. The operator
         // documentation forbids writing `db_path` in place; the updater only ever
         // renames a fully-written sibling into it.
@@ -140,8 +140,8 @@ impl GeoIpProvider {
     fn lookup_loaded(db: &LoadedDb, ip: IpAddr) -> GeoLookup {
         let addr = normalize_addr(ip);
 
-        // maxminddb 0.30: `lookup` returns a `LookupResult` that must then be
-        // `decode`d into the record type; it is not a direct `Option<T>`.
+        // Decode the lookup result inside the same boundary so decoder
+        // resource limits follow the existing lookup failure policy.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
             if LOOKUP_FAULT.with(|c| c.get()) == Some(LookupFault::Panic) {

@@ -487,7 +487,7 @@ impl wasmtime::ResourceLimiter for HostState {
         {
             return Ok(false);
         }
-        // Wasmtime 49 stores one pointer-sized slot per table element.
+        // Charge one pointer width per table element against the guest budget.
         let Some(delta) = desired
             .checked_sub(current)
             .and_then(|n| n.checked_mul(size_of::<usize>()))

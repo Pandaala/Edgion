@@ -373,6 +373,11 @@ its own plugin rather than as predicates embedded in another plugin's config.
 - **`failOpen: true`** — the plugin has **no opinion**: HTTP passes the request through
   unchanged; L4 lets the connection continue to the next stream plugin.
 
+When a rule needs a geographic lookup, a record with more than 32 entries in its MMDB
+`subdivisions` array or one that exceeds the decoder's resource limits produces
+`GeoLookup::Failed`. The plugin applies `failOpen` to that lookup. If you build a custom
+database, check this limit even if your rules use only the country.
+
 An IPv4-only (or otherwise non-covering) database that returns an MMDB input error for a native
 IPv6 address is `Failed`, not `NotFound`, so it follows `failOpen` rather than ordinary
 rule-miss. Official GeoLite2-class databases include IPv6. IPv4-mapped peers are normalized to

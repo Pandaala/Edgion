@@ -15,6 +15,7 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Advisory version floors for shared and Gateway dependencies](regression-guards/advisory-version-floors.md)
 - [Allocator Features Select the Dependency and Binary Allocator Together](regression-guards/allocator-feature-surface.md)
 - [Rustls TLS 1.3 Encryption-Level Validation](regression-guards/rustls-tls13-encryption-level-validation.md)
 
