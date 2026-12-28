@@ -37,78 +37,96 @@ if [[ "$(builder_image_tag linux/amd64)" != "edgion-builder:linux-amd64" ]]; the
     exit 1
 fi
 
-DOCKER_CALLS=()
-DOCKER_JOB_VALUES=()
+scratch=$(mktemp -d)
+trap 'rm -rf "${scratch}"' EXIT
+
+# main exits on --compile-only. Capture one argument per line outside its
+# subshell, including the host cap that Docker passes through by name.
 docker() {
-    DOCKER_CALLS+=("$*")
-    DOCKER_JOB_VALUES+=("${CARGO_BUILD_JOBS-unset}")
+    printf '%s\n' "jobs=${CARGO_BUILD_JOBS-unset}" "$@" >&3
 }
 
-assert_calls() {
-    local context=$1 expected_fips=$2 expected_jobs=$3
-    local calls="${DOCKER_CALLS[*]}"
-    if [[ "${calls}" == *"BORING_BSSL_FIPS_SOURCE_PATH="* ]] ||
-        [[ "${calls}" == *"INCLUDE_BORINGSSL_FIPS_SOURCE="* ]] ||
-        [[ "${calls}" == *"BORINGSSL_FIPS_"* ]] ||
-        [[ "${calls}" == *"edgion-builder:linux-arm64-fips"* ]]; then
-        echo "ERROR: ${context} used the obsolete FIPS source override" >&2
-        exit 1
+expected_arch() {
+    local arch=$1 target=$2 jobs=$3 features=$4 rebuild=$5
+    local builder="edgion-builder:linux-${arch}"
+    local release="/project/target/${target}/release"
+    local mounts=(
+        --platform "linux/${arch}"
+        -v "${PROJECT_DIR}:/project"
+        -v "${HOME}/.cargo/registry:/usr/local/cargo/registry"
+        -v "${HOME}/.cargo/git:/usr/local/cargo/git"
+        -v "edgion-rustup-${arch}:/usr/local/rustup"
+        -w /project
+    )
+    local build="cargo build --locked --release --target \"${target}\""
+    local command="${build} -p edgion-controller --bin edgion-controller -p edgion-cli --bin edgion-cli"
+    command+=" && ${build} -p edgion-gateway --bin \"edgion-gateway\""
+    if [[ "${features}" != default ]]; then
+        command+=" --no-default-features --features \"${features}\""
     fi
-    if [[ "${calls}" != *"edgion-builder:linux-arm64"* ]] ||
-        [[ "${calls}" != *"-e CARGO_BUILD_JOBS "* ]]; then
-        echo "ERROR: ${context} did not use the shared builder and optional job cap" >&2
-        exit 1
+    if [[ "${rebuild}" == --rebuild ]]; then
+        command="cargo clean --target \"${target}\" && ${command}"
     fi
-    local actual_fips=false
-    if [[ "${calls}" == *"EDGION_EXPECT_FIPS_MODULE=1"* ]]; then
-        actual_fips=true
+
+    printf '%s\n' "jobs=${jobs}" build --platform "linux/${arch}" --build-arg "RUST_VERSION=${RUST_VERSION}" \
+        -t "${builder}" -f "${PROJECT_DIR}/cicd/docker/Dockerfile.builder" "${PROJECT_DIR}"
+    printf '%s\n' "jobs=${jobs}" run --rm -e CARGO_BUILD_JOBS "${mounts[@]}" "${builder}" bash -c "${command}"
+    if [[ "${features}" == allocator-jemalloc,fips || "${features}" == allocator-jemalloc,fips,full ]]; then
+        printf '%s\n' "jobs=${jobs}" run --rm "${mounts[@]}" \
+            -e "EDGION_GATEWAY_BIN=${release}/edgion-gateway" \
+            -e "EDGION_CONTROLLER_BIN=${release}/edgion-controller" \
+            -e "EDGION_CLI_BIN=${release}/edgion-cli" \
+            -e EDGION_EXPECT_FIPS_MODULE=1 "${builder}" bash edgion-tests/integration/scripts/integration/test_fips_policy.sh
     fi
-    if [[ "${actual_fips}" != "${expected_fips}" ]]; then
-        echo "ERROR: ${context} selected the wrong runtime verification mode" >&2
-        exit 1
-    fi
-    local jobs
-    for jobs in "${DOCKER_JOB_VALUES[@]}"; do
-        if [[ "${jobs}" != "${expected_jobs}" ]]; then
-            echo "ERROR: ${context} changed the optional host job cap" >&2
-            exit 1
-        fi
+}
+
+assert_product_builds() {
+    local FEATURES=$1 jobs=$2
+    shift 2
+    local args=(--arch amd64,arm64 --compile-only "$@")
+    {
+        printf '%s\n' "jobs=${jobs}" info "jobs=${jobs}" buildx version
+        expected_arch amd64 x86_64-unknown-linux-gnu "${jobs}" "${FEATURES}" "${1-}"
+        expected_arch arm64 aarch64-unknown-linux-gnu "${jobs}" "${FEATURES}" "${1-}"
+    } >"${scratch}/expected"
+
+    (main "${args[@]}") >"${scratch}/standard.log" 3>"${scratch}/standard"
+    (main --controller-gateway "${args[@]}") >"${scratch}/bundle.log" 3>"${scratch}/bundle"
+    diff -u "${scratch}/standard" "${scratch}/bundle"
+    # Ignore indentation in the multiline Cargo command, preserving argv boundaries.
+    sed -E '/^cargo / { s/ +/ /g; s/ $//; }' "${scratch}/standard" >"${scratch}/actual"
+    diff -u "${scratch}/expected" "${scratch}/actual"
+
+    grep -Fq 'Stage 2: Compiling binaries' "${scratch}/standard.log"
+    grep -Fq 'Controller-Gateway: Compiling backend binaries' "${scratch}/bundle.log"
+    grep -Fq 'Compilation completed (--compile-only)' "${scratch}/standard.log"
+    grep -Fq 'Controller-gateway compilation completed (--compile-only)' "${scratch}/bundle.log"
+    local arch
+    for arch in amd64 arm64; do
+        grep -Fq "Compiled binaries for ${arch}" "${scratch}/standard.log"
+        grep -Fq "Compiled controller-gateway binaries for ${arch}" "${scratch}/bundle.log"
     done
 }
 
-reset_calls() {
-    DOCKER_CALLS=()
-    DOCKER_JOB_VALUES=()
-    BUILDER_IMAGES_READY=""
-}
-
 unset CARGO_BUILD_JOBS
-reset_calls
-GATEWAY_FEATURES="default"
-GATEWAY_NO_DEFAULT_FEATURES=false
-compile_binaries arm64 false >/dev/null
-assert_calls "ordinary standard build" false unset
+assert_product_builds default unset
+assert_product_builds default unset --rebuild
 
 export CARGO_BUILD_JOBS=2
-reset_calls
-GATEWAY_FEATURES="allocator-jemalloc,fips"
-GATEWAY_NO_DEFAULT_FEATURES=true
-compile_binaries arm64 false >/dev/null
-assert_calls "explicit FIPS standard build" true 2
+assert_product_builds allocator-jemalloc,fips 2
+assert_product_builds allocator-jemalloc,fips,full 2
+assert_product_builds allocator-jemalloc,fips,full 2 --rebuild
 
-reset_calls
-compile_controller_gateway_binaries arm64 false >/dev/null
-assert_calls "explicit FIPS controller-gateway build" true 2
+# Test images must ignore even an explicitly configured FIPS Gateway.
+FEATURES=allocator-jemalloc,fips,full
+configure_gateway_features
+compile_test_binaries arm64 false >/dev/null 3>"${scratch}/test-images"
+grep -Fxq 'edgion-builder:linux-arm64' "${scratch}/test-images"
+grep -Fxq 'CARGO_BUILD_JOBS' "${scratch}/test-images"
+if grep '^jobs=' "${scratch}/test-images" | grep -vx 'jobs=2' ||
+    grep -E 'EDGION_EXPECT_FIPS_MODULE|BORING_BSSL_FIPS_SOURCE_PATH|INCLUDE_BORINGSSL_FIPS_SOURCE|BORINGSSL_FIPS_|edgion-builder:linux-arm64-fips' "${scratch}/test-images"; then
+    echo "ERROR: test images changed the job cap or enabled FIPS" >&2
+    exit 1
+fi
 
-reset_calls
-compile_test_binaries arm64 false >/dev/null
-assert_calls "test-images build" false 2
-
-unset CARGO_BUILD_JOBS
-reset_calls
-GATEWAY_FEATURES="default"
-GATEWAY_NO_DEFAULT_FEATURES=false
-compile_controller_gateway_binaries arm64 false >/dev/null
-assert_calls "ordinary controller-gateway build" false unset
-
-echo "OK: exact FIPS selection, shared builders, optional jobs and runtime verification passed"
+echo "OK: product build dispatch, ordered Docker arguments, optional jobs and FIPS verification passed"

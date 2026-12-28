@@ -371,9 +371,16 @@ verify_fips_binary() {
 # Stage 2: Compile binaries using Docker
 # =============================================================================
 
-compile_binaries() {
+compile_product_binaries() {
     local arch=$1
     local force_rebuild=$2
+    local mode=$3
+    local binaries="binaries"
+    local failure="Compilation failed"
+    if [[ "${mode}" == "controller-gateway" ]]; then
+        binaries="controller-gateway binaries"
+        failure="Controller-gateway compilation failed"
+    fi
 
     local arch_info
     arch_info=$(get_arch_info "${arch}")
@@ -381,7 +388,7 @@ compile_binaries() {
     local builder_tag
     builder_tag=$(builder_image_tag "${platform}")
 
-    log_info "Compiling binaries for ${arch} (${target})..."
+    log_info "Compiling ${binaries} for ${arch} (${target})..."
     log_info "This may take several minutes on first build..."
 
     # Ensure builder image exists
@@ -426,11 +433,11 @@ compile_binaries() {
     docker "${docker_args[@]}"
 
     if [[ $? -ne 0 ]]; then
-        log_error "Compilation failed for ${arch}"
+        log_error "${failure} for ${arch}"
         exit 1
     fi
 
-    log_success "Compiled binaries for ${arch}"
+    log_success "Compiled ${binaries} for ${arch}"
 
     if gateway_features_include "fips"; then
         verify_fips_binary "${arch}"
@@ -761,73 +768,6 @@ merge_test_manifests() {
 }
 
 # =============================================================================
-# Controller-Gateway: Compile backend binaries for the bundle
-# =============================================================================
-
-compile_controller_gateway_binaries() {
-    local arch=$1
-    local force_rebuild=$2
-
-    local arch_info
-    arch_info=$(get_arch_info "${arch}")
-    IFS=':' read -r platform target suffix <<< "${arch_info}"
-    local builder_tag
-    builder_tag=$(builder_image_tag "${platform}")
-
-    log_info "Compiling controller-gateway binaries for ${arch} (${target})..."
-    log_info "This may take several minutes on first build..."
-
-    ensure_builder_image "${platform}"
-
-    local gateway_feature_args=""
-    if [[ "${GATEWAY_NO_DEFAULT_FEATURES}" == "true" ]]; then
-        gateway_feature_args="--no-default-features --features \"${GATEWAY_FEATURES}\""
-    fi
-
-    local build_cmd="cargo build --locked --release \
-            --target \"${target}\" \
-            -p edgion-controller \
-            --bin edgion-controller \
-            -p edgion-cli \
-            --bin edgion-cli && \
-        cargo build --locked --release \
-            --target \"${target}\" \
-            -p edgion-gateway \
-            --bin \"${GATEWAY_BINARY}\" \
-            ${gateway_feature_args}"
-
-    local docker_args=(
-        run --rm
-        -e CARGO_BUILD_JOBS
-        --platform "${platform}"
-        -v "${PROJECT_DIR}":/project
-        -v "${HOME}/.cargo/registry":/usr/local/cargo/registry
-        -v "${HOME}/.cargo/git":/usr/local/cargo/git
-        -v "edgion-rustup-${suffix}":/usr/local/rustup
-        -w /project
-    )
-
-    if [[ "${force_rebuild}" == "true" ]]; then
-        log_info "Force rebuild requested for ${arch}: cleaning target ${target} first"
-        build_cmd="cargo clean --target \"${target}\" && ${build_cmd}"
-    fi
-
-    docker_args+=("${builder_tag}" bash -c "${build_cmd}")
-    docker "${docker_args[@]}"
-
-    if [[ $? -ne 0 ]]; then
-        log_error "Controller-gateway compilation failed for ${arch}"
-        exit 1
-    fi
-
-    log_success "Compiled controller-gateway binaries for ${arch}"
-
-    if gateway_features_include "fips"; then
-        verify_fips_binary "${arch}"
-    fi
-}
-
-# =============================================================================
 # Controller-Gateway: Build the standalone bundle Docker image
 # =============================================================================
 
@@ -1121,14 +1061,14 @@ main() {
     BUILD_INFO=()
 
     # =========================================================================
-    # Controller-Gateway path — completely separate from standard
+    # Controller-Gateway path — package all three product binaries together
     # =========================================================================
     if [[ "${controller_gateway}" == "true" ]]; then
 
         # --- Compile backend binaries ---
         log_stage "Controller-Gateway: Compiling backend binaries"
         for arch in "${archs[@]}"; do
-            compile_controller_gateway_binaries "${arch}" "${rebuild}"
+            compile_product_binaries "${arch}" "${rebuild}" controller-gateway
         done
 
         if [[ "${compile_only}" == "true" ]]; then
@@ -1247,7 +1187,7 @@ main() {
     # Stage 2: Compile binaries
     log_stage "Stage 2: Compiling binaries"
     for arch in "${archs[@]}"; do
-        compile_binaries "${arch}" "${rebuild}"
+        compile_product_binaries "${arch}" "${rebuild}" standard
     done
 
     if [[ "${compile_only}" == "true" ]]; then
