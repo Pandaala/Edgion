@@ -81,10 +81,7 @@ async fn removes_client_value_then_defers_bearer() {
         .expect_is_remote_ip_header()
         .withf(|name| name == "authorization")
         .return_const(false);
-    session
-        .expect_request_header_values()
-        .withf(|name| name == "connection")
-        .return_const(Some(Vec::<String>::new()));
+    session.expect_request_header_map().return_const(HeaderMap::new());
     session
         .expect_remove_request_header()
         .withf(|name| name == "authorization")
@@ -117,9 +114,10 @@ async fn custom_header_uses_static_prefix() {
     let plugin = CredentialInjector::create(&config(target, Some("secret"))).unwrap();
     let mut session = crate::plugins::runtime::traits::session::MockPluginSession::new();
     session.expect_is_remote_ip_header().return_const(false);
-    session
-        .expect_request_header_values()
-        .return_const(Some(Vec::<String>::new()));
+    let mut headers = HeaderMap::new();
+    headers.append(CONNECTION, HeaderValue::from_static("keep-alive, X-Other"));
+    headers.append(CONNECTION, HeaderValue::from_static("Upgrade"));
+    session.expect_request_header_map().return_const(headers);
     session.expect_remove_request_header().returning(|_| Ok(()));
     session
         .expect_defer_credential_header()
@@ -146,22 +144,36 @@ async fn rejects_dynamic_connection_and_remote_ip_targets() {
         value_prefix: String::new(),
     };
 
-    let plugin = CredentialInjector::create(&config(target.clone(), Some("secret"))).unwrap();
-    let mut session = crate::plugins::runtime::traits::session::MockPluginSession::new();
-    session.expect_is_remote_ip_header().return_const(false);
-    session
-        .expect_request_header_values()
-        .return_const(Some(vec!["keep-alive, X-Provider-Token".to_string()]));
-    let mut log = PluginLog::new("CredentialInjector");
-    assert!(matches!(
-        plugin.run_request(&mut session, &mut log).await,
-        PluginRunningResult::ErrResponse {
-            status: 500,
-            body: None
-        }
-    ));
-
     let plugin = CredentialInjector::create(&config(target, Some("secret"))).unwrap();
+    let nominated = b"keep-alive, , x-PrOvIdEr-ToKeN, Upgrade".as_slice();
+    let unrelated = b"X-Other".as_slice();
+    let invalid = b"\xff".as_slice();
+    for (first, second, reason) in [
+        (unrelated, nominated, "err: credential target is connection-scoped"),
+        (nominated, unrelated, "err: credential target is connection-scoped"),
+        (nominated, invalid, "err: invalid Connection header"),
+        (invalid, nominated, "err: invalid Connection header"),
+        (unrelated, "é".as_bytes(), "err: invalid Connection header"),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.append(CONNECTION, HeaderValue::from_bytes(first).unwrap());
+        headers.append(CONNECTION, HeaderValue::from_bytes(second).unwrap());
+        let mut session = crate::plugins::runtime::traits::session::MockPluginSession::new();
+        session.expect_is_remote_ip_header().return_const(false);
+        session.expect_request_header_map().return_const(headers);
+        session.expect_remove_request_header().times(0);
+        session.expect_defer_credential_header().times(0);
+        let mut log = PluginLog::new("CredentialInjector");
+        assert_eq!(
+            plugin.run_request(&mut session, &mut log).await,
+            PluginRunningResult::ErrResponse {
+                status: 500,
+                body: None
+            }
+        );
+        assert_eq!(serde_json::to_value(&log).unwrap()["log"], serde_json::json!([reason]));
+    }
+
     let mut session = crate::plugins::runtime::traits::session::MockPluginSession::new();
     session.expect_is_remote_ip_header().return_const(true);
     let mut log = PluginLog::new("CredentialInjector");
@@ -172,4 +184,29 @@ async fn rejects_dynamic_connection_and_remote_ip_targets() {
             body: None
         }
     ));
+}
+
+#[test]
+fn connection_target_check_borrows_repeated_fields_without_allocating() {
+    let target = HeaderName::from_static("x-provider-token");
+    let mut headers = HeaderMap::new();
+    headers.append(CONNECTION, HeaderValue::from_static("keep-alive, X-Other"));
+    for (line, expected) in [
+        (HeaderValue::from_static("Upgrade"), Ok(())),
+        (
+            HeaderValue::from_static("X-Provider-Token"),
+            Err("credential target is connection-scoped"),
+        ),
+        (
+            HeaderValue::from_bytes(b"\xff").unwrap(),
+            Err("invalid Connection header"),
+        ),
+    ] {
+        headers.append(CONNECTION, line);
+        let (result, calls) = crate::test_allocation_counter::count_allocations(|| {
+            validate_connection_target(std::hint::black_box(&headers), &target)
+        });
+        assert_eq!(result, expected);
+        assert_eq!(calls, 0);
+    }
 }

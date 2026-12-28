@@ -67,6 +67,24 @@ all origin fields remain sensitive. Cookie extraction and rendered templates kee
 owned results, and the final outgoing request owns its values independently.
 This removes intermediate text copies, not final URL/header storage.
 
+### CredentialInjector request checks
+
+For IMPROVE-GATEWAY-02 (confirmed, fixed), `CredentialInjector::run_request`
+previously called `request_header_values` to collect owned strings for one
+synchronous comparison. After expiry and reserved-target checks,
+`validate_connection_target` now borrows every `Connection` line from the live
+request map. It compares `connection_option_tokens` against `target` without
+regard to ASCII case. A match skips further token searches but never skips
+`HeaderValue::to_str` on later lines. Invalid text takes precedence over
+nomination in either order. Both failures return a generic 500 before removing
+the client header or deferring the credential.
+
+The borrow ends before mutation. The public owned accessor remains available.
+Later plugins can still change headers, so the
+[final two-view check](../../security/regression-guards/deferred-credential-connection-nomination.md)
+remains independent. Recheck both boundaries if header ownership or plugin
+ordering changes.
+
 ## Alternatives and limits
 
 Owned accessors remain available when data must outlive the synchronous plugin
@@ -94,6 +112,15 @@ headers, response headers, parsed credentials, transaction collections,
 allocator residue, and transport buffers retain their own release boundaries.
 
 ## Verification and re-evaluation
+
+IMPROVE-GATEWAY-02 verification passed all 8 Gateway `credential_injector`
+tests and 347 tests selected by `session_adapter`, `plugin_runtime` and
+`deferred_credential_connection_tests`. The plugin tests check absent and
+repeated lines, mixed-case comma-separated options, both invalid-line orders,
+exact rejection logs and no mutation on rejection. The allocation counter
+measured zero allocations for the isolated check on prepared repeated headers
+for success, nomination and invalid text. This excludes plugin dispatch and
+logging.
 
 Fresh focused verification on 2026-09-14 passed four `header_ext` unit tests and
 the native-WAF duplicate response-header phase-3 regression. Coverage includes

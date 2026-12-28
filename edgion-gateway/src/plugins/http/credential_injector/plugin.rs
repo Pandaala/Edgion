@@ -10,7 +10,7 @@ use std::time::{Instant, SystemTime};
 
 use async_trait::async_trait;
 use bytes::BytesMut;
-use http::{HeaderName, HeaderValue};
+use http::{header::CONNECTION, HeaderMap, HeaderName, HeaderValue};
 
 use crate::plugins::http::common::http_client::connection_option_tokens;
 use crate::plugins::http::common::is_hop_by_hop;
@@ -31,6 +31,21 @@ fn sensitive_header_value(raw_value: BytesMut) -> Result<HeaderValue, http::head
     let mut value = HeaderValue::from_maybe_shared(raw_value.freeze())?;
     value.set_sensitive(true);
     Ok(value)
+}
+
+fn validate_connection_target(headers: &HeaderMap, target: &HeaderName) -> Result<(), &'static str> {
+    let mut nominated = false;
+    for value in headers.get_all(CONNECTION) {
+        // Invalid text takes precedence even after an earlier line nominated the target.
+        let line = value.to_str().map_err(|_| "invalid Connection header")?;
+        if !nominated {
+            nominated = connection_option_tokens(line).any(|name| name.eq_ignore_ascii_case(target.as_str()));
+        }
+    }
+    if nominated {
+        return Err("credential target is connection-scoped");
+    }
+    Ok(())
 }
 
 impl CredentialInjector {
@@ -98,15 +113,8 @@ impl RequestFilter for CredentialInjector {
             return Self::reject(log, "credential target is reserved");
         }
 
-        let Some(connection_values) = session.request_header_values("connection") else {
-            return Self::reject(log, "invalid Connection header");
-        };
-        if connection_values
-            .iter()
-            .flat_map(|value| connection_option_tokens(value))
-            .any(|name| name.eq_ignore_ascii_case(self.target.as_str()))
-        {
-            return Self::reject(log, "credential target is connection-scoped");
+        if let Err(reason) = validate_connection_target(session.request_header_map(), &self.target) {
+            return Self::reject(log, reason);
         }
 
         if session.remove_request_header(self.target.as_str()).is_err() {
