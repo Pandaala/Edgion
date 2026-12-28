@@ -191,10 +191,15 @@ where
     }
 
     fn list_json_dyn(&self) -> Vec<serde_json::Value> {
-        self.list_owned()
-            .data
+        // Pin one generation under the read lock, then serialize on the caller's thread without the lock.
+        let snapshot: Vec<Arc<T>> = self.cache_data.read().values().cloned().collect();
+        snapshot
             .into_iter()
-            .filter_map(|item| serde_json::to_value(item).ok())
+            .filter_map(|item| serde_json::to_value(item.as_ref()).ok())
             .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/conf_sync/cache_client/cache_test.rs"]
+mod tests;

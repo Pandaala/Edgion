@@ -87,3 +87,55 @@ fn admin_serialization_redacts_private_keys() {
     // Non-secret fields must survive so the endpoint stays useful.
     assert_eq!(got["spec"]["hosts"][0], "example.com");
 }
+
+#[tokio::test]
+async fn configclient_gets_redact_only_the_admin_view() {
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request, StatusCode};
+    use tower::ServiceExt;
+
+    const TOKEN: &str = "configclient-test-token-0123456789";
+    async fn get(router: &Router, uri: &str) -> serde_json::Value {
+        let request = Request::builder()
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 16384).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    let client = Arc::new(ConfigClient::new("cid".into(), "cname".into()));
+    client.edgion_tls().reset(vec![edgion_tls_with_secrets()], 1);
+    let router = create_admin_router_with_testing_mode(client.clone(), Some(TOKEN.into()), false);
+    let list = get(&router, "/configclient/edgiontls/list").await;
+    assert_eq!(list["count"], 1);
+    let named = get(&router, "/configclient/edgiontls?namespace=default&name=tls-cert").await;
+    assert_eq!(named["data"], list["data"][0]);
+    assert_eq!(named["data"]["spec"]["secret"], "[redacted]");
+    assert_eq!(named["data"]["spec"]["clientAuth"]["caSecret"], "[redacted]");
+    for query in [
+        "namespace=default&name=missing",
+        "namespace=other&name=tls-cert",
+        "namespace=default",
+    ] {
+        let missing = get(&router, &format!("/configclient/edgiontls?{query}")).await;
+        assert_eq!(missing["success"], false);
+        assert!(missing.get("data").is_none());
+    }
+
+    // The same cached resource still serializes with its real fields outside the admin scope.
+    let snapshot = client.edgion_tls().list_owned();
+    assert_eq!(snapshot.sync_version, 1);
+    let sync = serde_json::to_value(&snapshot.data[0]).unwrap();
+    assert_eq!(
+        sync["spec"]["secret"],
+        serde_json::to_value(tls_secret(b"LEAF-PRIVATE-KEY")).unwrap()
+    );
+    assert_eq!(
+        sync["spec"]["clientAuth"]["caSecret"],
+        serde_json::to_value(tls_secret(b"CA-PRIVATE-KEY")).unwrap()
+    );
+}

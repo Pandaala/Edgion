@@ -25,6 +25,7 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Gateway admin resource snapshots](regression-guards/gateway-admin-resource-snapshots.md)
 - [Controller Secret diagnostic views](regression-guards/controller-secret-views.md)
 
 - [Controller diagnostics in the CLI](regression-guards/cli-controller-diagnostics.md)
