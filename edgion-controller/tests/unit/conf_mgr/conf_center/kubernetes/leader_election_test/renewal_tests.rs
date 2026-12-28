@@ -267,6 +267,185 @@ async fn settle() {
     }
 }
 
+async fn stale_acquisition_after_takeover(h: Harness) {
+    let labels = h.api.read().labels.len();
+    h.api.write().put = Reply::Hold;
+    h.tick(2).await;
+    h.withdrawn();
+    let (response, committed) = {
+        let mut state = h.api.write();
+        assert_eq!(state.put_codes.last(), Some(&200));
+        assert_eq!(state.lease["spec"]["holderIdentity"], "controller-a");
+        // Keep A from making a fresh acquisition while B observes the record.
+        state.get = Reply::Error(503);
+        (state.held.pop().unwrap(), state.lease.clone())
+    };
+    h.tick(16).await;
+    let successor = {
+        let mut state = h.api.write();
+        assert_eq!(state.lease, committed);
+        let mut replacement = committed.clone();
+        replacement["spec"]["holderIdentity"] = json!("controller-b");
+        replacement["spec"]["leaseTransitions"] = json!(committed["spec"]["leaseTransitions"].as_i64().unwrap() + 1);
+        replacement["metadata"]["annotations"][LEADER_TERM_ANNOTATION] = json!("successor-term");
+        assert_eq!(commit_lease(&mut state.lease, &replacement), 200);
+        state.get = Reply::Success;
+        state.put = Reply::Success;
+        state.lease.clone()
+    };
+    let _ = response.send(());
+    settle().await;
+    h.withdrawn();
+    h.tick(2).await;
+    h.withdrawn();
+    let reads = {
+        let state = h.api.read();
+        assert_eq!(state.lease, successor);
+        assert!(!state.labels[labels..].contains(&true));
+        state.gets
+    };
+    // B stops renewing. Only a fresh read and CAS after the observation window may promote A.
+    h.tick(16).await;
+    let fresh = h.election.handle().current_fence().unwrap();
+    assert_ne!(fresh.term, committed["metadata"]["annotations"][LEADER_TERM_ANNOTATION]);
+    {
+        let state = h.api.read();
+        assert!(state.gets > reads);
+        assert_eq!(state.put_codes.last(), Some(&200));
+        assert_eq!(
+            state.puts.last().unwrap()["metadata"]["resourceVersion"],
+            successor["metadata"]["resourceVersion"]
+        );
+        assert_eq!(
+            state.lease["metadata"]["annotations"][LEADER_TERM_ANNOTATION],
+            fresh.term
+        );
+    }
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stale_initial_acquisition_cannot_publish_after_takeover() {
+    let h = Harness::new(10);
+    h.api.write().lease["spec"]["holderIdentity"] = json!("");
+    stale_acquisition_after_takeover(h).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stale_reacquisition_cannot_publish_after_takeover() {
+    let h = Harness::new(10);
+    h.tick(2).await;
+    assert!(h.election.is_leader());
+    h.api.write().put = Reply::Error(409);
+    h.tick(2).await;
+    h.withdrawn();
+    stale_acquisition_after_takeover(h).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn acquisition_cutoff_rejects_success_and_retries_with_a_fresh_term() {
+    let h = Harness::new(10);
+    h.api.write().put = Reply::Hold;
+    h.tick(2).await;
+    let committed = h.api.read().lease.clone();
+    let response = h.api.write().held.pop().unwrap();
+    response.send(()).unwrap();
+    tokio::time::advance(Duration::from_secs(5)).await;
+    settle().await;
+    h.withdrawn();
+    assert!(h.api.read().labels.is_empty());
+    h.api.write().put = Reply::Success;
+    h.tick(2).await;
+    let fresh = h.election.handle().current_fence().unwrap();
+    assert_ne!(fresh.term, committed["metadata"]["annotations"][LEADER_TERM_ANNOTATION]);
+    assert_eq!(h.api.read().gets, 2);
+    assert_eq!(h.api.read().put_codes, [200, 200]);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_acquisition_times_out_without_waiting_for_a_reply() {
+    let h = Harness::new(10);
+    h.api.write().put = Reply::Hold;
+    h.tick(2).await;
+    h.tick(5).await;
+    h.withdrawn();
+    h.api.write().put = Reply::Success;
+    h.tick(2).await;
+    assert!(h.election.is_leader());
+    assert_eq!(h.api.read().put_codes, [200, 200]);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn timely_acquisition_charges_put_but_not_get_to_first_renewal() {
+    let h = Harness::new(10);
+    h.api.write().get = Reply::Hold;
+    h.tick(2).await;
+    h.tick(6).await;
+    h.api.write().put = Reply::Hold;
+    h.api.write().held.pop().unwrap().send(()).unwrap();
+    settle().await;
+    h.tick(4).await;
+    h.api.write().held.pop().unwrap().send(()).unwrap();
+    settle().await;
+    assert!(h.election.is_leader());
+    h.tick(5).await;
+    assert!(h.election.is_leader());
+    h.tick(1).await;
+    h.withdrawn();
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn tight_first_renewal_includes_acquisition_latency_in_retry_interval() {
+    let h = Harness::new(3);
+    h.api.write().put = Reply::Hold;
+    h.tick(2).await;
+    tokio::time::advance(Duration::from_millis(1250)).await;
+    h.api.write().put = Reply::Success;
+    h.api.write().held.pop().unwrap().send(()).unwrap();
+    settle().await;
+    let fence = h.election.handle().current_fence().unwrap();
+    tokio::time::advance(Duration::from_millis(750)).await;
+    settle().await;
+    assert_eq!(h.api.read().put_codes, [200, 200]);
+    h.tick(1).await;
+    assert_eq!(h.election.handle().current_fence().unwrap(), fence);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn active_renewal_put_can_outlast_acquisition_timeout() {
+    let h = Harness::new(10);
+    h.tick(2).await;
+    let fence = h.election.handle().current_fence().unwrap();
+    h.api.write().put = Reply::Hold;
+    h.tick(2).await;
+    h.tick(6).await;
+    h.api.write().held.pop().unwrap().send(()).unwrap();
+    settle().await;
+    h.tick(2).await;
+    assert_eq!(h.election.handle().current_fence().unwrap(), fence);
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_during_acquisition_does_not_publish_or_release() {
+    let h = Harness::new(10);
+    h.api.write().put = Reply::Hold;
+    h.tick(2).await;
+    let committed = h.api.read().lease.clone();
+    h.shutdown.shutdown();
+    settle().await;
+    assert!(h.task.is_finished());
+    h.withdrawn();
+    assert_eq!(h.api.read().lease, committed);
+    assert_eq!(h.api.read().puts.len(), 1);
+    assert!(h.api.read().labels.is_empty());
+    h.task.await.unwrap().unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn stalled_lease_get_and_replace_expire_without_late_revival() {
     for hold_put in [false, true] {

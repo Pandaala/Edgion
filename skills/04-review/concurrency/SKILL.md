@@ -44,7 +44,7 @@ before applying a decision to current code.
 - [gRPC watch pipeline `None => break` arms now log before breaking (Fix 04)](regression-guards/grpc-watch-none-arm-silent-break.md)
 - [Kubernetes follower Lease observation](regression-guards/leader-lease-observation.md)
 - [Leader Lease Never Released on Shutdown — FIXED (best-effort release in the shutdown branch)](regression-guards/leader-lease-release-on-shutdown.md)
-- [Leader Pod Label Fire-and-Forget Desync — FIXED (tick-based resync)](regression-guards/leader-pod-label-tick-resync.md)
+- [Kubernetes Lease acquisition, renewal and Pod label resync](regression-guards/leader-pod-label-tick-resync.md)
 - [LinkSys runtime mutation preserves concurrent updates](regression-guards/link-sys-runtime-insert-remove-rcu.md)
 - [runtime F-013 — `ListenerGatewayInfoStore` publishes flat + index via a single `ArcSwap` snapshot](regression-guards/listener-gateway-info-dual-arcswap-merged-snapshot.md)
 - [LocalFile rotation and archive retention](regression-guards/local-file-per-batch-size-rotation.md)

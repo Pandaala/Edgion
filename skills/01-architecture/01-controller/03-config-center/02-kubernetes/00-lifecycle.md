@@ -139,8 +139,8 @@ run():                                    # tokio::spawn background task
     │   ├── check holder_identity and expiration
     │   └── replace the Lease with its observed resourceVersion (OCC)
     └── match result:
-        ├── Ok(Some(fence)) → record a successful acquire/renew and converge the Pod label
-        ├── Ok(None) → clean step-down (another holder or an OCC race)
+        ├── timely LeaseAck → publish the fence and converge the Pod label
+        ├── expired acquisition or Ok(None) → remain or become a follower
         ├── Err(404)  → step down immediately, recreate the Lease, retry
         └── other Err → retain leadership inside renew_deadline; step down after it expires
 ```

@@ -1,6 +1,6 @@
 ---
 name: leader-pod-label-tick-resync
-description: Use when reviewing leader-election pod label findings; covers the tick-based resync that replaced the fire-and-forget `edgion.io/leader` patch.
+description: Review Kubernetes Lease acquisition, active renewal deadlines and Pod label resynchronization.
 status: fixed
 finding_id: leader-election-pod-label-set-failure
 closed: 2026-06-10
@@ -24,6 +24,25 @@ IO. Expiry clears both the watch flag and stored fence before further IO.
 `try_acquire_or_renew` returns a candidate fence without publishing it; the owner
 rejects results at or after expiry. Reacquisition requires a fresh GET/CAS and new
 local term, even when a cancelled server write left this identity as holder.
+
+### Acquisition before the active deadline exists
+
+CAND-A-1 (also CAND-B-1 and CAND-C-1, fixed) exposed a separate gap. After a
+successful CAS, another candidate could observe a full unchanged lease and take
+over before the old response arrived. ARCH-112 guarded an existing term, and
+[ctrl-center-06](leader-lease-observation.md) guarded the follower's observation.
+Neither limited the age of that response.
+
+For a new local term, `try_acquire_or_renew` bounds the PUT and carries its
+monotonic start in `LeaseAck`. Before storing the fence or publishing the watch
+flag, `run` rejects success at or beyond the cutoff, even when the PUT and
+timer are ready together. Only a fresh GET and CAS can then promote the replica.
+The [HA timing contract](../../../01-architecture/01-controller/03-config-center/02-kubernetes/01-ha-mode.md#active-leader-renewal-deadline)
+defines the cutoff, remaining first renewal budget and shortened retry interval.
+This leaves ordinary renewals and the shared client timeout unchanged.
+Repeated committed writes with timed-out replies can keep resetting competitors'
+observation windows without a local leader. Revisit this availability tradeoff
+if acquisition retry policy or the shared client timeout changes.
 
 Label attempts run after Lease processing and are bounded by the next scheduled
 attempt, followed by only the remaining retry sleep. Thus permanently stalled
@@ -68,7 +87,8 @@ blackhole observable only as one `error` log line.
 
 **2. The election loop is already the retry scheduler**
 
-`run()` schedules the next attempt after `retry_period_secs` from Lease completion. Piggybacking the resync on the tick
+`run()` normally schedules the next attempt after `retry_period_secs` from Lease completion.
+The first renewal exception above also shortens the label budget. Piggybacking the resync on the tick
 (re-patch only while `label_synced == false`, always with the current `is_leader()`
 state) is bounded, needs no extra task/lock/shared state, and is naturally correct when
 leadership flips again between a failure and its retry.
@@ -117,6 +137,14 @@ Re-open this decision only if:
   leader-only mode, leader Service routing
 
 ## Verification boundary
+
+For CAND-A-1, five new tests failed before the fix, including initial acquisition
+and reacquisition with a held successful PUT and a modeled successor CAS after
+a full observation window. After the fix,
+`cargo test -p edgion-controller --lib conf_mgr::conf_center::kubernetes::leader_election::`
+passed 33 tests. Coverage includes the cutoff, retry without a reply, a fresh
+term, shutdown, a delayed GET, a tight first renewal and an active PUT taking
+longer than the acquisition timeout.
 
 Production-owner regressions live in
 `edgion-controller/tests/unit/conf_mgr/conf_center/kubernetes/leader_election_test/renewal_tests.rs`.

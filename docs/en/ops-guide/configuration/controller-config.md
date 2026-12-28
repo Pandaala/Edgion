@@ -298,6 +298,17 @@ even a follower reading an old `renewTime` waits a full lease duration. Observin
 recreated Lease restarts the wait. After a successful release, followers can compete on their next
 check. The retry interval and API latency also affect takeover time.
 
+For initial election and reacquisition, the Controller starts the clock just before the Lease write.
+It must receive confirmation strictly before `max(1 second, renew_deadline_secs / 2)` (5 seconds by default).
+After a timeout, even if the write committed, the Controller must read the Lease again and successfully
+write against that version before announcing leadership. The first renewal shares the acquisition's
+`renew_deadline_secs` window. With defaults, a 4-second confirmation leaves 6 seconds to renew.
+The Controller advances the first renewal if waiting a full retry interval would miss the deadline.
+
+If writes keep committing but their responses keep timing out, other replicas may keep seeing
+Lease updates and delay takeover indefinitely. If no replica announces leadership, check request
+latency between the Controller and the API server.
+
 ### [conf_center] — Etcd Mode
 
 Etcd mode targets non-Kubernetes (bare-metal / VM) production, where the Controller stores and watches

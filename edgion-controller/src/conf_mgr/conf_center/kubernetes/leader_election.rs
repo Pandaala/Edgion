@@ -183,6 +183,12 @@ struct ObservedLease {
     observed_at: Instant,
 }
 
+/// Only a new local term charges the PUT latency to its first renewal window.
+struct LeaseAck {
+    fence: LeaderFence,
+    acquisition_started: Option<Instant>,
+}
+
 /// The holder's renewTime is a change signal only. Metadata edits advance
 /// resourceVersion for CAS but do not renew the lease. Recreation changes UID.
 fn lease_expired(observed: &mut Option<ObservedLease>, uid: Option<&str>, record: &LeaseSpec, now: Instant) -> bool {
@@ -282,6 +288,7 @@ impl LeaderElection {
         );
 
         let renew_window = Duration::from_secs(self.config.renew_deadline_secs);
+        let acquisition_timeout = (renew_window / 2).max(Duration::from_secs(1));
         let retry_period = Duration::from_secs(self.config.retry_period_secs);
         let mut deadline = None;
         let mut observed = None;
@@ -289,12 +296,16 @@ impl LeaderElection {
         let mut label_synced = true;
 
         'election: loop {
+            let mut first_renewal_at = None;
             // Labels consume this same interval, never an extra retry period.
             let attempt = async {
                 tokio::time::sleep_until(next_attempt).await;
-                self.try_acquire_or_renew(&lease_api, &mut observed).await
+                self.try_acquire_or_renew(&lease_api, &mut observed, acquisition_timeout)
+                    .await
             };
-            match election_wait(attempt, deadline, &mut shutdown_signal).await {
+            let outcome = election_wait(attempt, deadline, &mut shutdown_signal).await;
+            let now = Instant::now();
+            match outcome {
                 ElectionWait::Shutdown => break,
                 ElectionWait::Expired => {
                     self.withdraw_leadership();
@@ -305,10 +316,26 @@ impl LeaderElection {
                         "Lost leadership: renew deadline exceeded"
                     );
                 }
-                ElectionWait::Completed(Ok(Some(fence))) => {
+                // A ready PUT can win the timeout poll at or after the cutoff.
+                // Check again before publishing either local authority surface.
+                ElectionWait::Completed(Ok(Some(ack)))
+                    if ack
+                        .acquisition_started
+                        .is_none_or(|start| now < start + acquisition_timeout) =>
+                {
                     observed = None;
-                    deadline = Some(Instant::now() + renew_window);
-                    *self.current_fence.write() = Some(fence);
+                    let renew_by = ack.acquisition_started.unwrap_or(now) + renew_window;
+                    if let Some(start) = ack.acquisition_started {
+                        // Fix the schedule before publication. Count PUT latency
+                        // toward the retry interval if a full wait would miss expiry.
+                        first_renewal_at = Some(if now + retry_period < renew_by {
+                            now + retry_period
+                        } else {
+                            start + retry_period
+                        });
+                    }
+                    deadline = Some(renew_by);
+                    *self.current_fence.write() = Some(ack.fence);
                     // Renewing as leader preserves the watch version. Publishing a
                     // demotion advances it, even if re-election follows before a read.
                     if !self.is_leader() {
@@ -318,7 +345,7 @@ impl LeaderElection {
                         tracing::info!(component = "leader_election", identity = %self.config.identity, "Acquired leadership");
                     }
                 }
-                ElectionWait::Completed(Ok(None)) => {
+                ElectionWait::Completed(Ok(_)) => {
                     label_synced &= !self.withdraw_leadership();
                     deadline = None;
                 }
@@ -349,7 +376,7 @@ impl LeaderElection {
                     }
                 }
             }
-            next_attempt = Instant::now() + retry_period;
+            next_attempt = first_renewal_at.unwrap_or_else(|| Instant::now() + retry_period);
             while !label_synced {
                 let patch = tokio::time::timeout_at(next_attempt, self.update_pod_leader_label(self.is_leader()));
                 match election_wait(patch, deadline, &mut shutdown_signal).await {
@@ -575,7 +602,8 @@ impl LeaderElection {
         &self,
         api: &Api<Lease>,
         observed: &mut Option<ObservedLease>,
-    ) -> Result<Option<LeaderFence>> {
+        acquisition_timeout: Duration,
+    ) -> Result<Option<LeaseAck>> {
         let lease = api.get(&self.config.lease_name).await?;
         let spec = lease.spec.as_ref();
 
@@ -644,20 +672,33 @@ impl LeaderElection {
             ..Default::default()
         });
 
-        match api
-            .replace(&self.config.lease_name, &PostParams::default(), &updated)
-            .await
-        {
+        let params = PostParams::default();
+        let put = api.replace(&self.config.lease_name, &params, &updated);
+        let acquisition_started = new_local_acquisition.then(Instant::now);
+        let result = if let Some(start) = acquisition_started {
+            // Cancellation cannot undo a committed PUT. Retry from a fresh GET
+            // and CAS even if the server still names this identity as holder.
+            let Ok(result) = tokio::time::timeout_at(start + acquisition_timeout, put).await else {
+                return Ok(None);
+            };
+            result
+        } else {
+            put.await
+        };
+        match result {
             Ok(applied) => {
                 let lease_uid = applied.metadata.uid.unwrap_or_default();
                 if lease_uid.is_empty() {
                     return Ok(None);
                 }
-                Ok(Some(LeaderFence {
-                    lease_uid,
-                    holder_identity: self.config.identity.clone(),
-                    term,
-                    lease_transitions: transitions,
+                Ok(Some(LeaseAck {
+                    acquisition_started,
+                    fence: LeaderFence {
+                        lease_uid,
+                        holder_identity: self.config.identity.clone(),
+                        term,
+                        lease_transitions: transitions,
+                    },
                 }))
             }
             // 409 Conflict: another writer modified the Lease between our get

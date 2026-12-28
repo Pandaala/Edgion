@@ -611,7 +611,10 @@ CLI special cases:
 | `lease_namespace` | `String` | `POD_NAMESPACE`, else `default` | K8s Lease namespace |
 | `lease_duration_secs` | `i32` | `15` | Advertised duration in seconds. Followers measure how long the competing election record stays unchanged on a local monotonic clock. |
 | `renew_deadline_secs` | `u64` | `10` | Renewal deadline window: within this window after the most recent successful renewal, the Leader retains leadership and retries even when transient errors (5xx / network) occur, avoiding spurious leader flips caused by apiserver flapping. Constraint: `retry_period_secs < renew_deadline_secs < lease_duration_secs`. |
-| `retry_period_secs` | `u64` | `2` | Uniform sleep interval between each acquire/renew attempt (corresponds to client-go `RetryPeriod`). Roughly `renew_deadline_secs / retry_period_secs` retries occur within a single `renew_deadline_secs` window. |
+| `retry_period_secs` | `u64` | `2` | Interval between attempts. The first renewal can run earlier to fit the remaining deadline. |
+
+See [acquisition and renewal timing](../../01-architecture/01-controller/03-config-center/02-kubernetes/01-ha-mode.md#active-leader-renewal-deadline)
+for the acquisition PUT timeout and first renewal budget derived from `renew_deadline_secs`.
 
 ### [conf_center] — Etcd
 

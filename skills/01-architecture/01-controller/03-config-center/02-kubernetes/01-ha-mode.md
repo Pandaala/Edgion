@@ -9,8 +9,18 @@ The `ha_mode` configuration option supports two multi-replica modes for differen
 
 ## Active leader renewal deadline
 
-The Kubernetes election task owns one monotonic deadline measured from the last
-acknowledged Lease acquisition or renewal. It remains active while sleeping,
+On first acquisition and after withdrawal, the election task samples Tokio time
+immediately before the Lease PUT. The preceding GET does not consume this window.
+The PUT must finish and pass the publication check strictly before that start plus
+`max(1s, renew_deadline / 2)`. A timeout can leave a committed write. Even if the
+holder still matches, promotion requires a fresh GET and successful CAS with a new term.
+
+The first renewal is due by PUT start plus `renew_deadline`. With defaults, a
+4 s acknowledgement leaves 6 s to renew. If a full retry interval after the
+acknowledgement would reach or exceed that deadline, schedule the first renewal at
+PUT start plus `retry_period`. Label IO shares the shortened interval.
+Each successful active renewal resets the deadline from acknowledgement as before.
+The deadline remains active while sleeping,
 awaiting Lease GET/CAS, or updating the derived Pod label. Expiry withdraws the
 local leader flag and stored fence before further IO. A successful response ready
 at or after expiry cannot restore that term; reacquisition requires a fresh Lease
