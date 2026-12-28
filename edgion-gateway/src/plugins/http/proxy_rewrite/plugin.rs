@@ -62,6 +62,7 @@ pub struct ProxyRewrite {
     name: String,
     config: ProxyRewriteConfig,
     json_body_limit: u64,
+    needs_path_snapshot: bool,
 }
 
 impl ProxyRewrite {
@@ -71,6 +72,12 @@ impl ProxyRewrite {
         if !config.precompile() {
             return None;
         }
+        let needs_path_snapshot = config.uri.is_some()
+            || config.compiled_regex.is_some()
+            || config.headers.as_ref().is_some_and(|headers| {
+                headers.add.as_ref().is_some_and(|entries| !entries.is_empty())
+                    || headers.set.as_ref().is_some_and(|entries| !entries.is_empty())
+            });
         let json_body_limit = body_requirement
             .as_ref()
             .and_then(BodyRequirement::max_body_size_bytes)
@@ -83,6 +90,7 @@ impl ProxyRewrite {
             name: "ProxyRewrite".to_string(),
             config,
             json_body_limit,
+            needs_path_snapshot,
         })
     }
 
@@ -768,21 +776,24 @@ impl RequestFilter for ProxyRewrite {
             return result;
         }
 
-        // Retain the original path for URI and later header substitutions
-        let original_path = session.get_path().to_string();
-        // Regex matches the logical view. Template substitutions must remain URI-safe.
-        // The wire view can retain servlet parameters and escaped reserved
-        // bytes whose original spelling cannot be recovered from the key.
-        let wire = session.get_wire_path();
-        let saved_wire = (wire != original_path).then(|| wire.to_owned());
-        let template_path = saved_wire.as_deref().unwrap_or(&original_path);
-
-        // Try to match regex and get captures (for variable substitution)
-        let captures = self
-            .config
-            .compiled_regex
-            .as_ref()
-            .and_then(|r| r.captures(&original_path));
+        // Keep both views alive across URI mutation for later header substitutions.
+        let original_path;
+        let saved_wire;
+        let (template_path, captures) = if self.needs_path_snapshot {
+            original_path = session.get_path().to_owned();
+            // Regex matches the logical path. $uri retains wire escapes and servlet parameters.
+            let wire = session.get_wire_path();
+            saved_wire = (wire != original_path).then(|| wire.to_owned());
+            let captures = self
+                .config
+                .compiled_regex
+                .as_ref()
+                .and_then(|r| r.captures(&original_path));
+            (saved_wire.as_deref().unwrap_or(&original_path), captures)
+        } else {
+            // No URI or header value template can consume these arguments.
+            ("", None)
+        };
 
         // 1. URI rewrite (preserves query string)
         self.rewrite_uri(session, plugin_log, template_path, captures.as_ref());

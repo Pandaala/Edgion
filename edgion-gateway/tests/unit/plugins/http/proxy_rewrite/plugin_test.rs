@@ -15,6 +15,120 @@ fn plugin(config: &ProxyRewriteConfig) -> ProxyRewrite {
     ProxyRewrite::create(config, None).expect("valid ProxyRewrite config")
 }
 
+fn forbid_path_snapshot(session: &mut MockPluginSession) {
+    session.expect_get_path().times(0);
+    session.expect_get_wire_path().times(0);
+}
+
+#[tokio::test]
+async fn method_only_skips_path_snapshot() {
+    let config = serde_json::from_value(serde_json::json!({"method": "POST"})).unwrap();
+    let mut session = MockPluginSession::new();
+    forbid_path_snapshot(&mut session);
+    session
+        .expect_set_upstream_method()
+        .with(mockall::predicate::eq("POST"))
+        .times(1)
+        .returning(|_| Ok(()));
+    let mut log = PluginLog::new("ProxyRewrite");
+    assert_eq!(
+        plugin(&config).run_request(&mut session, &mut log).await,
+        PluginRunningResult::GoodNext
+    );
+    assert!(log.contains("method rewrite"));
+}
+
+#[tokio::test]
+async fn remove_only_skips_path_snapshot_even_with_empty_writes() {
+    for headers in [
+        serde_json::json!({"remove": ["X-Debug"]}),
+        serde_json::json!({"add": [], "set": [], "remove": ["X-Debug"]}),
+    ] {
+        let config = serde_json::from_value(serde_json::json!({"headers": headers})).unwrap();
+        let mut session = MockPluginSession::new();
+        forbid_path_snapshot(&mut session);
+        session
+            .expect_remove_request_header()
+            .with(mockall::predicate::eq("X-Debug"))
+            .times(1)
+            .returning(|_| Ok(()));
+        let mut log = PluginLog::new("ProxyRewrite");
+        assert_eq!(
+            plugin(&config).run_request(&mut session, &mut log).await,
+            PluginRunningResult::GoodNext
+        );
+        assert!(log.contains("header rewrite"));
+    }
+}
+
+#[tokio::test]
+async fn static_host_only_skips_path_snapshot() {
+    let config = serde_json::from_value(serde_json::json!({"host": "api.internal"})).unwrap();
+    let mut session = MockPluginSession::new();
+    forbid_path_snapshot(&mut session);
+    session
+        .expect_set_upstream_host()
+        .with(mockall::predicate::eq("api.internal"))
+        .times(1)
+        .returning(|_| Ok(()));
+    let mut log = PluginLog::new("ProxyRewrite");
+    assert_eq!(
+        plugin(&config).run_request(&mut session, &mut log).await,
+        PluginRunningResult::GoodNext
+    );
+    assert!(log.contains("host rewrite"));
+}
+
+#[tokio::test]
+async fn header_writes_alone_use_wire_path() {
+    for action in ["add", "set"] {
+        let config = serde_json::from_value(serde_json::json!({
+            "headers": {(action): [{"name": "X-Path", "value": "$uri"}]}
+        }))
+        .unwrap();
+        let mut session = MockPluginSession::new();
+        session.expect_get_path().return_const("/orders".to_owned());
+        session.expect_get_wire_path().return_const("/orders;id=3".to_owned());
+        let check = |name: &str, value: &str| name == "X-Path" && value == "/orders;id=3";
+        if action == "add" {
+            session
+                .expect_append_request_header()
+                .withf(check)
+                .times(1)
+                .returning(|_, _| Ok(()));
+        } else {
+            session
+                .expect_set_request_header()
+                .withf(check)
+                .times(1)
+                .returning(|_, _| Ok(()));
+        }
+        let mut log = PluginLog::new("ProxyRewrite");
+        assert_eq!(
+            plugin(&config).run_request(&mut session, &mut log).await,
+            PluginRunningResult::GoodNext
+        );
+    }
+}
+
+#[tokio::test]
+async fn regex_only_miss_keeps_diagnostic_without_uri_write() {
+    let config = serde_json::from_value(serde_json::json!({
+        "regexUri": {"pattern": "^/orders$", "replacement": "/items"}
+    }))
+    .unwrap();
+    let mut session = MockPluginSession::new();
+    session.expect_get_path().times(1).return_const("/other".to_owned());
+    session.expect_get_wire_path().return_const("/other".to_owned());
+    session.expect_set_upstream_uri().times(0);
+    let mut log = PluginLog::new("ProxyRewrite");
+    assert_eq!(
+        plugin(&config).run_request(&mut session, &mut log).await,
+        PluginRunningResult::GoodNext
+    );
+    assert!(log.contains("regex not matched"));
+}
+
 #[tokio::test]
 async fn request_entry_preserves_current_query_and_original_path_across_rewrite() {
     for regex_mode in [false, true] {
@@ -25,11 +139,16 @@ async fn request_entry_preserves_current_query_and_original_path_across_rewrite(
                 serde_json::json!({"uri": "/$arg_key?own=1"})
             };
             let mut config = rewrite;
-            config["headers"] = serde_json::json!({"set": [{"name": "X-Original-Path", "value": "$uri"}]});
+            config["headers"] = serde_json::json!({
+                "add": [{"name": "X-Added-Path", "value": "$uri"}],
+                "set": [{"name": "X-Original-Path", "value": "$uri"}]
+            });
             let plugin = plugin(&serde_json::from_value(config).unwrap());
             let mut session = MockPluginSession::new();
             session.expect_get_path().return_const("/source/tail".to_string());
-            session.expect_get_wire_path().return_const("/source/tail".to_string());
+            session
+                .expect_get_wire_path()
+                .return_const("/source/tail;id=3".to_string());
             session.expect_get_query().returning(move || query.map(str::to_owned));
             session.expect_request_query().return_const(query);
             session.expect_get_query_param_ref().returning(|name| {
@@ -49,8 +168,14 @@ async fn request_entry_preserves_current_query_and_original_path_across_rewrite(
                 .in_sequence(&mut sequence)
                 .returning(|_| Ok(()));
             session
+                .expect_append_request_header()
+                .withf(|name, value| name == "X-Added-Path" && value == "/source/tail;id=3")
+                .times(1)
+                .in_sequence(&mut sequence)
+                .returning(|_, _| Ok(()));
+            session
                 .expect_set_request_header()
-                .withf(|name, value| name == "X-Original-Path" && value == "/source/tail")
+                .withf(|name, value| name == "X-Original-Path" && value == "/source/tail;id=3")
                 .times(1)
                 .in_sequence(&mut sequence)
                 .returning(|_, _| Ok(()));
@@ -156,7 +281,11 @@ async fn json_body_patch_is_ordered_and_published_once() {
             .returning(|_| Ok(()));
     let mut log = PluginLog::new("ProxyRewrite");
 
-    assert!(plugin.modify_json_body(&mut session, &mut log).await.is_ok());
+    forbid_path_snapshot(&mut session);
+    assert_eq!(
+        plugin.run_request(&mut session, &mut log).await,
+        PluginRunningResult::GoodNext
+    );
     assert!(log.contains("json body rewrite"));
 }
 
@@ -182,6 +311,7 @@ fn json_session_with_headers(body: &'static [u8], headers: HeaderMap) -> MockPlu
 #[tokio::test]
 async fn failed_operation_does_not_publish_partial_patch() {
     let config: ProxyRewriteConfig = serde_json::from_value(serde_json::json!({
+        "uri": "/rewritten",
         "jsonBody": {
             "operations": [
                 {"op": "replace", "path": "/name", "value": "changed"},
@@ -192,15 +322,16 @@ async fn failed_operation_does_not_publish_partial_patch() {
     .unwrap();
     let plugin = plugin(&config);
     let mut session = json_session(br#"{"name":"original","version":1}"#, "application/json");
+    forbid_path_snapshot(&mut session);
     session.expect_overwrite_request_body().times(0);
     let mut log = PluginLog::new("ProxyRewrite");
 
     assert_eq!(
-        plugin.modify_json_body(&mut session, &mut log).await,
-        Err(PluginRunningResult::ErrResponse {
+        plugin.run_request(&mut session, &mut log).await,
+        PluginRunningResult::ErrResponse {
             status: 400,
             body: Some(Bytes::from_static(INVALID_REQUEST_BODY.as_bytes())),
-        })
+        }
     );
 }
 
@@ -893,8 +1024,7 @@ async fn header_host_uses_canonical_host_setter_and_propagates_failure() {
         headers.insert("x-backend-host", HeaderValue::from_static("api.internal:8080"));
         let mut session = MockPluginSession::new();
         session.expect_request_header_map().return_const(headers);
-        session.expect_get_path().return_const("/original".to_string());
-        session.expect_get_wire_path().return_const("/original".to_string());
+        forbid_path_snapshot(&mut session);
         session
             .expect_set_upstream_host()
             .with(mockall::predicate::eq("api.internal:8080"))

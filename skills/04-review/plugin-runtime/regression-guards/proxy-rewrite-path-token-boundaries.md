@@ -1,6 +1,6 @@
 ---
 name: proxy-rewrite-path-token-boundaries
-description: Use when reviewing ProxyRewrite named path substitutions, prefix-related token names, and escaped injected dollars.
+description: Use when reviewing ProxyRewrite path snapshots, named path substitutions, prefix-related token names, and escaped injected dollars.
 knowledge_type: regression-guards
 ---
 
@@ -143,10 +143,33 @@ lookup can initialize the context's path-parameter cache; that initialization
 does not mutate the URI. Re-evaluate this boundary if resolver getters gain URI
 mutation or another query owner.
 
-The original path remains owned across URI mutation for later header expansion.
+When needed, the original path remains owned across URI mutation for later header expansion.
 URI priority, raw regex captures, query separators, substitution stages and body
 mutation ordering remain unchanged. The entry regression covers both URI
 branches with absent, empty and duplicate/encoded current queries, distinguishes
 frozen argument values, and checks the later original-path header sink. It passed
 against the original snapshot implementation before the ownership change. This
 is not a throughput benchmark or proof that the whole callback is allocation-free.
+
+## Snapshot the path only for URI and header value rewrites
+
+`IMPROVE-GATEWAY-04` (confirmed, fixed) found that `run_request` copied the
+logical path and sometimes a distinct wire path even for rules with no use
+for either copy. After precompilation, `ProxyRewrite::create` sets
+`needs_path_snapshot` for `uri`, a compiled `regexUri`, or nonempty
+`headers.add` or `headers.set`. Literal writes qualify too. Empty lists and
+`headers.remove` alone do not. Revisit this predicate if another operation
+starts consuming the pre-rewrite path or captures.
+
+Host admission and JSON processing still precede snapshot preparation.
+JSON `valueTemplate` may independently read the path during evaluation.
+Only snapshot and capture preparation are conditional. Regex matching uses the
+logical view, while URI and header `$uri` substitutions retain the pre-rewrite
+wire spelling. The same mutation sequence handles removals and diagnostics.
+
+With the original implementation, five entry tests failed on forbidden
+`get_path` calls for method, removal, static Host, header-derived Host and
+JSON-only rules. After the fix, `cargo test -p edgion-gateway --lib proxy_rewrite`
+passed all 36 tests. The tests forbid both snapshot getters for those cases
+and check the mutations, early failures, regex misses, query preservation,
+and add/set expansion after URI changes. The tests do not measure throughput.
