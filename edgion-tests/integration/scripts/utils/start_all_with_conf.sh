@@ -1433,13 +1433,31 @@ main() {
             { print }
         ' "${GATEWAY_CONFIG}" > "${GATEWAY_CONFIG}.tmp" && mv "${GATEWAY_CONFIG}.tmp" "${GATEWAY_CONFIG}"
     fi
-    # The L4 backpressure suite asserts the canonical TCP close diagnostic.
-    # Enable only the copied integration config, preserving its logs/tcp.log sink.
+    # File-backed assertions need every record; the owned test logs still rotate.
+    # The L4 backpressure suite also needs the canonical TCP close diagnostic.
     awk '
-        /^tcp_log:/ { in_tcp = 1; print; next }
-        /^[^[:space:]#]/ { in_tcp = 0 }
+        /^[^[:space:]#]/ {
+            in_tcp = /^tcp_log:/
+            needs_file_evidence = /^(access_log|tcp_log|tls_log):/
+        }
+        /^tls_log:$/ { has_tls_log = 1 }
         in_tcp && /^  enabled:/ { print "  enabled: true"; next }
+        needs_file_evidence && /^    localFile:$/ {
+            print
+            print "      diskUsageThresholdPercent: 0"
+            next
+        }
         { print }
+        END {
+            if (!has_tls_log) {
+                print "tls_log:"
+                print "  enabled: true"
+                print "  output:"
+                print "    localFile:"
+                print "      path: logs/tls_access.log"
+                print "      diskUsageThresholdPercent: 0"
+            }
+        }
     ' "${GATEWAY_CONFIG}" > "${GATEWAY_CONFIG}.tmp" && mv "${GATEWAY_CONFIG}.tmp" "${GATEWAY_CONFIG}"
     if grep -Eq '^[[:space:]]*metrics:' "${GATEWAY_CONFIG}"; then
         log_error "Integration metrics override requires a Gateway config without an existing metrics section"

@@ -34,11 +34,10 @@ One Gateway with two Listeners using the same port:
 ### 2. Cross-Gateway Same Port - No Conflict (`Gateway_cross_conflict_A.yaml`, `Gateway_cross_conflict_B.yaml`)
 
 Two Gateways each with one Listener using the same port:
-- Gateway A: Listener `http` on port 31261
-- Gateway B: Listener `http` on port 31261
+- Gateway A: Listener `http` on port 31261 for `cross-a.port-conflict.test`
+- Gateway B: Listener `http` on port 31261 for `cross-b.port-conflict.test`
 
-Both Gateways declare compatible HTTP services. Shared admission preserves
-the first admitted service if another Gateway declares an incompatible protocol.
+Both Gateways declare compatible HTTP listeners with distinct hostnames.
 
 **Expected Result**:
 - Both Gateways' Listeners are NOT marked as `Conflicted`
@@ -61,7 +60,7 @@ One Gateway with two HTTP Listeners on same port but different hostnames:
 | Scenario | Port |
 |----------|------|
 | Internal conflict | 31260 |
-| Cross-Gateway conflict | 31261 |
+| Cross-Gateway port sharing | 31261 |
 | Same port diff hostname | 31262 |
 
 ## Running Tests

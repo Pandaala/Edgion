@@ -265,6 +265,17 @@ impl ProxyProtocolPolicyRuntime {
         self.fatal_tx.subscribe()
     }
 
+    /// Test teardown checks the applied policy before removing Gateway resources.
+    pub(crate) fn can_wipe_gateways(&self) -> bool {
+        let state = self.state.lock();
+        !self.is_fatal()
+            && state.pending.is_none()
+            && state
+                .baseline
+                .as_ref()
+                .is_some_and(|baseline| prepare_updates(&state, baseline, &BTreeMap::new()).is_ok())
+    }
+
     /// Pin the physical listener's admission flag once at service construction.
     pub(crate) fn listener_blocked(&self, key: &ListenerKey) -> Arc<AtomicBool> {
         let mut state = self.state.lock();

@@ -393,6 +393,7 @@ async fn backend_traffic_policy_observation(
 struct TestingStatusResponse {
     integration_testing_mode: bool,
     access_log_store: crate::observe::access_log_store::AccessLogStoreStatus,
+    can_wipe_gateways: bool,
 }
 
 /// Get testing subsystem status
@@ -401,6 +402,7 @@ async fn testing_status() -> Json<ApiResponse<TestingStatusResponse>> {
     Json(ApiResponse::ok_body(TestingStatusResponse {
         integration_testing_mode: true,
         access_log_store: store.status(),
+        can_wipe_gateways: get_global_proxy_protocol_policy_runtime().can_wipe_gateways(),
     }))
 }
 

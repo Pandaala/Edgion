@@ -1378,49 +1378,55 @@ fn combine_rotation_results(
 }
 
 async fn run_external_tls_server_rotation(ctx: &TestContext) -> Result<String, String> {
+    const RECONNECT_TIMEOUT: Duration = Duration::from_secs(6);
     let admin_url = external_admin_url(&ctx.http_client).await?;
     let exercise = tokio::time::timeout(Duration::from_secs(25), async {
         let identity = external_tls_snapshot(&ctx.http_client, &admin_url).await?;
         rotate_external_tls_listener(&ctx.http_client, &admin_url, "tls", "a").await?;
-        observe_external_secure_header_request(
+        poll_external_secure_identity(
             ctx,
             &admin_url,
             EXTERNAL_TLS_HOST,
-            &format!("tls-rotation-a1-{}", uuid::Uuid::new_v4()),
+            "tls-rotation-a1",
             SecureIdentityExpectation {
                 transport: "tls",
                 generation: "a",
                 server_leaf: &identity.tls.generation_a_leaf_sha256,
                 peer_leaf: None,
             },
+            RECONNECT_TIMEOUT,
         )
         .await?;
         rotate_external_tls_listener(&ctx.http_client, &admin_url, "tls", "b").await?;
-        observe_external_secure_header_request(
+        // The fixture closes the old HTTP/2 connection at rotation. Wait for
+        // the Gateway channel to reconnect and prove the new leaf on a stream.
+        poll_external_secure_identity(
             ctx,
             &admin_url,
             EXTERNAL_TLS_HOST,
-            &format!("tls-rotation-b-{}", uuid::Uuid::new_v4()),
+            "tls-rotation-b",
             SecureIdentityExpectation {
                 transport: "tls",
                 generation: "b",
                 server_leaf: &identity.tls.generation_b_leaf_sha256,
                 peer_leaf: None,
             },
+            RECONNECT_TIMEOUT,
         )
         .await?;
         rotate_external_tls_listener(&ctx.http_client, &admin_url, "tls", "a").await?;
-        observe_external_secure_header_request(
+        poll_external_secure_identity(
             ctx,
             &admin_url,
             EXTERNAL_TLS_HOST,
-            &format!("tls-rotation-a2-{}", uuid::Uuid::new_v4()),
+            "tls-rotation-a2",
             SecureIdentityExpectation {
                 transport: "tls",
                 generation: "a",
                 server_leaf: &identity.tls.generation_a_leaf_sha256,
                 peer_leaf: None,
             },
+            RECONNECT_TIMEOUT,
         )
         .await
     })
@@ -1431,17 +1437,18 @@ async fn run_external_tls_server_rotation(ctx: &TestContext) -> Result<String, S
     let cleanup = tokio::time::timeout(Duration::from_secs(15), async {
         rotate_external_tls_listener(&ctx.http_client, &admin_url, "tls", "a").await?;
         let identity = external_tls_snapshot(&ctx.http_client, &admin_url).await?;
-        observe_external_secure_header_request(
+        poll_external_secure_identity(
             ctx,
             &admin_url,
             EXTERNAL_TLS_HOST,
-            &format!("tls-cleanup-a-{}", uuid::Uuid::new_v4()),
+            "tls-cleanup-a",
             SecureIdentityExpectation {
                 transport: "tls",
                 generation: "a",
                 server_leaf: &identity.tls.generation_a_leaf_sha256,
                 peer_leaf: None,
             },
+            RECONNECT_TIMEOUT,
         )
         .await
     })

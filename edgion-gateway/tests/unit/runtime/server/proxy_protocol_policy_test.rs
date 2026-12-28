@@ -170,6 +170,7 @@ fn bound_listener_publishes_all_mode_transitions_once_per_handshake() {
     let key = key_for(&disabled);
     let handle = prepared.get(&key).unwrap();
     let gate = runtime.listener_blocked(&key);
+    assert!(runtime.can_wipe_gateways());
     let mut old_action = Skip;
     for (gateway, action) in [
         (&required, Required),
@@ -188,8 +189,10 @@ fn bound_listener_publishes_all_mode_transitions_once_per_handshake() {
         let decision_before_commit = handle.action(Some(&peer)).unwrap();
         assert_eq!(decision_before_commit, old_action);
         assert!(!gate.load(Ordering::Acquire));
+        assert!(!runtime.can_wipe_gateways());
         runtime.finish_publication();
         assert_eq!(handle.action(Some(&peer)).unwrap(), action);
+        assert_eq!(runtime.can_wipe_gateways(), std::ptr::eq(gateway, &disabled));
         old_action = action;
     }
 }

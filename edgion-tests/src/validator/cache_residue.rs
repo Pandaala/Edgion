@@ -8,8 +8,11 @@
 //!
 //! See spec: docs/superpowers/specs/2026-04-26-cache-residue-detection-design.md
 
+use anyhow::Context;
 use clap::Parser;
-use edgion_resources::{resource_defs::ALL_RESOURCE_INFOS, ResourceKind};
+use edgion_resources::{
+    constants::annotations::edgion::INBOUND_PROXY_PROTOCOL, resource_defs::ALL_RESOURCE_INFOS, ResourceKind,
+};
 use reqwest::Client;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -336,6 +339,11 @@ async fn wipe_and_report(client: &Client, args: &Args) -> Result<(), String> {
             args.wipe_timeout_secs
         );
     }
+    if args.skip.as_deref() != Some("gateway") {
+        disable_inbound_proxy_before_wipe(client, args)
+            .await
+            .map_err(|error| format!("inbound PROXY cleanup failed: {error:#}"))?;
+    }
     wipe_all(
         client,
         &args.controller_addr,
@@ -344,6 +352,64 @@ async fn wipe_and_report(client: &Client, args: &Args) -> Result<(), String> {
     )
     .await
     .map_err(|error| error.to_string())
+}
+
+async fn disable_inbound_proxy_before_wipe(client: &Client, args: &Args) -> anyhow::Result<()> {
+    let controller_url = format!("{}/api/v1/namespaced/Gateway", args.controller_addr);
+    let gateways = fetch_controller_resources(client, args, ResourceKind::Gateway.as_str())
+        .await?
+        .context("cleanup requires a complete Gateway list")?;
+    let mut changed = BTreeSet::new();
+    for mut gateway in gateways {
+        let Some(annotations) = gateway["metadata"]["annotations"].as_object_mut() else {
+            continue;
+        };
+        if annotations.remove(INBOUND_PROXY_PROTOCOL).is_none() {
+            continue;
+        }
+        let namespace = gateway["metadata"]["namespace"]
+            .as_str()
+            .context("missing Gateway namespace")?;
+        let name = gateway["metadata"]["name"].as_str().context("missing Gateway name")?;
+        let mut url = reqwest::Url::parse(&controller_url)?;
+        url.path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("invalid Controller Gateway list URL"))?
+            .extend([namespace, name]);
+        with_bearer(client.put(url), args.controller_token.as_deref())
+            .json(&gateway)
+            .send()
+            .await?
+            .error_for_status()
+            .with_context(|| format!("disable inbound PROXY for {namespace}/{name}"))?;
+        changed.insert((namespace.to_owned(), name.to_owned()));
+    }
+    if changed.is_empty() {
+        return Ok(());
+    }
+
+    // An enabled parser must never lose its owning bind during a live update.
+    // Wait for the supported same-bind policy change before deleting the Gateways.
+    let gateway_url = format!("{}/api/v1/testing/status", args.gateway_addr);
+    tokio::time::timeout(Duration::from_secs(args.timeout_secs), async {
+        loop {
+            let request = with_bearer(client.get(&gateway_url), args.gateway_token.as_deref());
+            let status: Value = request.send().await?.error_for_status()?.json().await?;
+            if status["data"]["can_wipe_gateways"]
+                .as_bool()
+                .context("missing Gateway wipe readiness")?
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(args.poll_interval_ms)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("Gateway did not publish disabled inbound PROXY policies for {changed:?}"))??;
+    eprintln!(
+        "[INFO] inbound PROXY disabled before wipe: {} Gateway(s)",
+        changed.len()
+    );
+    Ok(())
 }
 
 fn wipe_inventory_request(client: &Client, url: &str, token: Option<&str>) -> reqwest::RequestBuilder {
@@ -1034,6 +1100,12 @@ mod exit_tests {
             .expect(1)
             .mount(&server)
             .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaced/Gateway"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": []})))
+            .expect(1)
+            .mount(&server)
+            .await;
         Mock::given(method("POST"))
             .and(path("/api/v1/admin/wipe-all"))
             .respond_with(ResponseTemplate::new(500))
@@ -1046,6 +1118,64 @@ mod exit_tests {
         )
         .await
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn wipe_disables_inbound_proxy_on_later_gateway_pages() {
+        use serde_json::json;
+        use wiremock::{
+            matchers::{body_json, method, path, query_param},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        let mut gateway = json!({
+            "metadata": { "namespace": "test", "name": "second", "annotations": {} }
+        });
+        let cleared_gateway = gateway.clone();
+        gateway["metadata"]["annotations"][INBOUND_PROXY_PROTOCOL] = json!("fixture-policy");
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaced/Gateway"))
+            .and(query_param("continue", "next"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [gateway] })))
+            .with_priority(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaced/Gateway"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{ "metadata": { "namespace": "test", "name": "first" } }],
+                "continue_token": "next"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/api/v1/namespaced/Gateway/test/second"))
+            .and(body_json(cleared_gateway))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/testing/status"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "can_wipe_gateways": true } })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/admin/wipe-all"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "total": 2, "errors": [] } })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut args = inventory_args(&server.uri());
+        args.gateway_addr = server.uri();
+        args.report_wipe_inventory = false;
+        wipe_and_report(&test_client_builder().build().unwrap(), &args)
+            .await
+            .unwrap();
     }
 
     #[test]

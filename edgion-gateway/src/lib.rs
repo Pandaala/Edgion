@@ -1,3 +1,6 @@
+// Trait evaluation traverses recursive route delegation and Wasmtime host types.
+#![recursion_limit = "256"]
+
 // Mutually exclusive feature invariants. These selections wire incompatible
 // backends (multiple `#[global_allocator]` statics, conflicting pingora TLS
 // backends), so fail the build early with an intentional message instead of

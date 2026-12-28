@@ -10,7 +10,10 @@ description: Cache residue detection — wipe-all + store-stats based leak detec
 ## Workflow
 
 1. `run_integration.sh` invokes the `cache_residue` binary after all test loops finish and before `cleanup`.
-2. `cache_residue` calls `POST controller /api/v1/admin/wipe-all` (registered only in testing mode), which deletes all 22 kinds in tier order.
+2. In the local sweep, `cache_residue` removes inbound PROXY annotations from test Gateways and
+   waits for the Gateway to publish the disabled policies on the retained binds. It then calls
+   `POST controller /api/v1/admin/wipe-all` (registered only in testing mode), which deletes all
+   22 kinds in tier order. The Gateway still enforces the fatal topology-transition guard.
 3. It calls `DELETE gateway /api/v1/testing/access-logs` to clear the access log (eliminates TTL false positives).
 4. It polls (default 500ms interval, up to 75s) to allow resource propagation,
    background cancellation, and outstanding leases to settle. Wasm runtime

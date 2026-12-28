@@ -13,3 +13,4 @@ spec:
     - name: http
       protocol: HTTP
       port: 31261
+      hostname: cross-a.port-conflict.test

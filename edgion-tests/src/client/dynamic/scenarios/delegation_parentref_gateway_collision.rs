@@ -461,7 +461,7 @@ async fn grpc_stream_numbers(
     }
 }
 
-fn validate_say_hello_metadata(message: &str, trace: &str, k8s: bool) -> Result<()> {
+fn validate_say_hello_metadata(message: &str, trace: &str, port: u16, k8s: bool) -> Result<()> {
     let metadata = message
         .strip_prefix("Hello, ParentRefCollision! metadata=(")
         .and_then(|value| value.strip_suffix(')'))
@@ -470,8 +470,20 @@ fn validate_say_hello_metadata(message: &str, trace: &str, k8s: bool) -> Result<
         .split(',')
         .map(|entry| entry.split_once('=').context("malformed SayHello metadata entry"))
         .collect::<Result<Vec<_>>>()?;
-    ensure!(entries.len() == 3, "expected exactly three SayHello metadata entries");
-    for key in ["x-trace-id", "x-forwarded-for", "x-real-ip"] {
+    let expected_keys = [
+        "x-trace-id",
+        "x-forwarded-proto",
+        "x-forwarded-host",
+        "x-forwarded-port",
+        "x-forwarded-for",
+        "x-real-ip",
+    ];
+    ensure!(
+        entries.len() == expected_keys.len(),
+        "expected exactly {} SayHello metadata entries",
+        expected_keys.len()
+    );
+    for key in expected_keys {
         ensure!(
             entries.iter().filter(|(actual, _)| *actual == key).count() == 1,
             "SayHello metadata must contain {key} exactly once"
@@ -487,6 +499,12 @@ fn validate_say_hello_metadata(message: &str, trace: &str, k8s: bool) -> Result<
     ensure!(
         value("x-trace-id") == crate::access_log_client::trace_id_for_marker(trace),
         "SayHello trace metadata mismatch"
+    );
+    ensure!(
+        value("x-forwarded-proto") == "http"
+            && value("x-forwarded-host") == format!("{GRPC_PARENT_HOST}:{port}")
+            && value("x-forwarded-port").parse::<u16>() == Ok(port),
+        "SayHello forwarded origin mismatch"
     );
     let forwarded = value("x-forwarded-for");
     let real = value("x-real-ip");
@@ -518,7 +536,7 @@ async fn check_grpc(ctx: &TestContext, generation: Generation) -> Result<()> {
         ensure!(code == tonic::Code::Ok);
         let message = message.context("missing SayHello payload")?;
         let trace = trace.context("missing trace id")?;
-        validate_say_hello_metadata(&message, &trace, k8s_mode())
+        validate_say_hello_metadata(&message, &trace, ctx.grpc_port, k8s_mode())
             .with_context(|| format!("unexpected SayHello metadata: {message}"))?;
         (trace, "/test.TestService/SayHello")
     } else {
@@ -645,7 +663,7 @@ pub static GRPC_SCENARIO: &Scenario = &Scenario {
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_say_hello_metadata, GRPC_SCENARIO, HTTP_SCENARIO};
+    use super::{validate_say_hello_metadata, GRPC_PARENT_HOST, GRPC_SCENARIO, HTTP_SCENARIO};
     use std::path::Path;
 
     #[test]
@@ -675,15 +693,21 @@ mod tests {
     #[test]
     fn say_hello_metadata_is_topology_aware_and_rejects_invalid_shapes() {
         let trace = "trace-1";
+        let port = 31971;
+        let origin =
+            format!("x-forwarded-proto=http,x-forwarded-host={GRPC_PARENT_HOST}:{port},x-forwarded-port={port}");
+        let with_origin = |metadata| message(&format!("{metadata},{origin}"));
         assert!(validate_say_hello_metadata(
-            &message("x-trace-id=trace-1,x-forwarded-for=10.0.0.8,x-real-ip=10.0.0.8"),
+            &with_origin("x-trace-id=trace-1,x-forwarded-for=10.0.0.8,x-real-ip=10.0.0.8"),
             trace,
+            port,
             true
         )
         .is_ok());
         assert!(validate_say_hello_metadata(
-            &message("x-trace-id=trace-1,x-forwarded-for=127.0.0.1,x-real-ip=127.0.0.1"),
+            &with_origin("x-trace-id=trace-1,x-forwarded-for=127.0.0.1,x-real-ip=127.0.0.1"),
             trace,
+            port,
             false
         )
         .is_ok());
@@ -697,7 +721,10 @@ mod tests {
             "x-trace-id=trace-1,x-forwarded-for=0.0.0.0,x-real-ip=0.0.0.0",
             "x-trace-id=trace-1,x-forwarded-for=127.0.0.1,x-real-ip=127.0.0.1",
         ] {
-            assert!(validate_say_hello_metadata(&message(metadata), trace, true).is_err());
+            assert!(validate_say_hello_metadata(&with_origin(metadata), trace, port, true).is_err());
         }
+        let wrong_origin = with_origin("x-trace-id=trace-1,x-forwarded-for=10.0.0.8,x-real-ip=10.0.0.8")
+            .replace("x-forwarded-proto=http", "x-forwarded-proto=https");
+        assert!(validate_say_hello_metadata(&wrong_origin, trace, port, true).is_err());
     }
 }
