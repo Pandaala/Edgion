@@ -547,17 +547,25 @@ impl TestSession {
         .expect("watch request consumed by the session");
     }
 
-    async fn take_list(&mut self, id: &str) {
+    async fn take_list(&mut self, id: &str) -> FedWatchListResponse {
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                if let Some(CtrlPayload::WatchListResponse(list)) = self.receiver.recv().await.unwrap().payload {
-                    assert_eq!(list.request_id, id);
-                    break;
+                // Session stats share the channel and may arrive before any Watch List.
+                match self.receiver.recv().await.expect("session channel closed").payload {
+                    Some(CtrlPayload::StatsReport(_)) => continue,
+                    Some(CtrlPayload::WatchListResponse(list)) => {
+                        assert_eq!(list.request_id, id);
+                        break list;
+                    }
+                    Some(CtrlPayload::WatchEventResponse(event)) => {
+                        panic!("Watch event for {} before List for {id}", event.request_id);
+                    }
+                    _ => panic!("unexpected session frame before List for {id}"),
                 }
             }
         })
         .await
-        .expect("dedicated List");
+        .expect("dedicated List")
     }
 
     async fn stop_without_waiting(&mut self) {
@@ -685,14 +693,7 @@ async fn watch_backpressure_and_replacement_remain_session_local() {
     }
     session.watch("new").await;
     assert!(session.receiver.try_recv().unwrap().payload.is_none());
-    let msg = tokio::time::timeout(Duration::from_secs(2), session.receiver.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    let Some(CtrlPayload::WatchListResponse(list)) = msg.payload else {
-        panic!("replacement List, never old delta");
-    };
-    assert_eq!(list.request_id, "new");
+    let list = session.take_list("new").await;
     assert!(String::from_utf8(list.data.to_vec()).unwrap().contains("replaced"));
     session.stop_without_waiting().await;
     session.descendants_released().await;

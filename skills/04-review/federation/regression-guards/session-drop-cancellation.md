@@ -68,10 +68,21 @@ negative controls removed each inner send cancellation branch independently to
 verify those original regressions. This is not fresh negative-control evidence
 for the dedicated CenterWatchStore transport.
 
+In `watch_backpressure_and_replacement_remain_session_local`, the only outbound
+slot stays full until the session consumes the replacement request. The old
+delta cannot already be queued. However, `run_session` sends initial stats on
+the same channel, so requiring the very next frame to be a List caused false
+failures. `TestSession::take_list` skips only `StatsReport` under one two-second
+deadline. The first other frame must be a List for the expected request ID.
+The replacement test also checks for `replaced` in the snapshot. Temporary
+injection before the new List confirmed that stats passed, an old event failed
+immediately and an old List failed the request ID check.
+
 Fresh command results belong to the implementation verification record. Revisit
 this contract when adding session-owned tasks, new blocking sends, or changing
-watch replacement, transport streaming, or shutdown ownership.
+watch replacement, shared channel producers, transport streaming, or shutdown ownership.
 
 ## Resolution references
 
 - ARCH-084: session-owned federation watch/stats cancellation on future drop.
+- `federation-watch-replacement-test`: fixed the test's frame ordering assumption.
