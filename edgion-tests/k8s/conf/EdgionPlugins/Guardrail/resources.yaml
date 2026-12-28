@@ -608,3 +608,57 @@ spec:
         - group: edgion.io
           kind: EdgionBackend
           name: single-provider-fixture-provider
+---
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: guardrail-hold-request-timeout
+  namespace: edgion-test
+spec:
+  requestPlugins:
+    - type: AiProxy
+      config:
+        api: openaiChat
+        usageObservation: "off"
+        backendSelection:
+          type: Weighted
+    - type: Guardrail
+      config:
+        target:
+          name: test-http
+          namespace: edgion-test
+          port: 30001
+        timeoutMs: 2000
+        maxResponseBytes: 4096
+        request:
+          path:
+            template: /guardrail/decision/timeout
+        windowBytes: 1
+        overlapBytes: 0
+        holdFirstWindow: true
+        headHoldTimeoutMs: 5000
+        failOpen: false
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: guardrail-hold-request-timeout
+  namespace: edgion-test
+spec:
+  parentRefs:
+    - name: ai-gateway
+  hostnames:
+    - guardrail-hold-request-timeout.example.com
+  rules:
+    - timeouts:
+        request: 200ms
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: edgion.io
+            kind: EdgionPlugins
+            name: guardrail-hold-request-timeout
+      backendRefs:
+        - group: edgion.io
+          kind: EdgionBackend
+          name: single-provider-fixture-provider

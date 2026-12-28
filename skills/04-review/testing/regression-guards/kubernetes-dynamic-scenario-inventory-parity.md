@@ -87,6 +87,35 @@ verify the current multi-class implementation. Re-run inventory parity and
 the registered scenarios against current images whenever the runner, manifest,
 or Controller class selection changes.
 
+### Shared AI listener and Guardrail deadline
+
+For `kubernetes-integration-baseline-failures`, the static Guardrail suite
+and dynamic AiBackendPolicyIntegration share HTTP port 31945. Initial
+publication includes both Gateways even in a filtered run. Keep the default
+listener on `ai-gateway`. The [policy Gateway](../../../../edgion-tests/k8s/conf/EdgionBackend/PolicyIntegration/DynamicTest/00_Gateway_policy-integration.yaml)
+needs distinct exact hostnames for both the normal and missing-backend
+Routes from [the scenario](../../../../edgion-tests/src/client/dynamic/scenarios/ai_backend_policy_integration.rs).
+Two listeners without hostnames trigger [shared listener rejection](../../listeners/regression-guards/listener-protocol-compatibility.md).
+
+On a three-replica Linux arm64 kind cluster, both Gateways reported
+`ListenerConflict` and all 12 Guardrail cases failed to connect. After
+separating the listeners and restarting the Gateway, 11 passed. The remaining
+case reproduced the historical 404 because the [Kubernetes fixtures](../../../../edgion-tests/k8s/conf/EdgionPlugins/Guardrail/resources.yaml)
+lacked the `guardrail-hold-request-timeout` HTTPRoute and EdgionPlugins.
+Adding both brought the same suite to 12/12. The 200 ms route deadline must
+expire before the 500 ms test decision and 2 s plugin budget. The [original
+test](../../../../edgion-tests/src/client/suites/edgion_plugins/guardrail/guardrail.rs)
+checks 504, no held SSE markers and one canonical decision per protocol
+across replicas.
+
+The standard runner also passed Guardrail 12/12 after preparing the updated
+fixtures (`gr-xvped0-after`) and in the unfiltered run (`gr-xvped0-full`).
+AiBackendPolicyIntegration passed separately (`gr-xvped0-policy`). Its
+unfiltered run timed out on an Admin PUT and reported cleanup failures during
+a Controller leadership change. This leaves [policy recovery](../../../../tasks/todo/kubernetes-integration-baseline-failures.md)
+open. Recheck both suites when listener identities, scenario hosts, backend
+names or timeout budgets change.
+
 ## Resolution references
 
 - `k8s-dynamic-scenario-inventory-parity` — confirmed test coverage gap; supported

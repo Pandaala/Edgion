@@ -491,7 +491,7 @@ restore_scenario_initial() {
     # dedicated owner. Empty-spec SSA alone preserves Admin API-owned fields.
     kubectl apply --server-side --force-conflicts --field-manager=edgion-k8s-dynamic-reset \
       -f "${CONF_ROOT}/base/EdgionGatewayConfig_integration-shared-defaults.yaml" || return 1
-    kubectl patch edgiongatewayconfigs.edgion.io integration-shared-defaults \
+    kubectl patch edgiongatewayclassconfigs.edgion.io integration-shared-defaults \
       --type=merge -p '{"spec":{"outboundTls":null}}' || return 1
   fi
   if ! delete_reset_absent_resources "${scenario_id}"; then

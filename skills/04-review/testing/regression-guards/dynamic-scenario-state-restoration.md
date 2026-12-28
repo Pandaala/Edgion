@@ -77,6 +77,26 @@ After a missing PID file, the Controller received the duplicate DELETE
 (404), Gateway A PUT (500), then Gateway B and echo route PUTs (200).
 Both the original error and the failed A reset reached the caller.
 
+## ExtProc shared TLS reset in Kubernetes
+
+`ExtProcTlsPolicyRecovery` uses the cluster-scoped `integration-shared-defaults`
+owner. In both full runs from `kubernetes-integration-baseline-failures`,
+the initial reset and exit retry used a resource name inferred from the kind.
+Discovery failed before the scenario could run. The [CRD](../../../../config/crd/edgion-crd/edgion_gateway_config_crd.yaml)
+serves `edgiongatewayclassconfigs.edgion.io`. In `restore_scenario_initial`,
+apply the empty owner to recreate it if missing, then merge-patch only
+`spec.outboundTls` to null. Empty server-side apply can leave another
+manager's TLS policy in place.
+
+`run_k8s_dynamic_scenarios_test.sh` now checks the recorded patch against the
+CRD's `metadata.name`. This failed with the old command and passed with the
+corrected resource. An isolated kind API server reproduced the discovery
+error and retained the seeded TLS policy before the fix. Afterward the reset
+removed the policy, preserved `spec.server.enableCompression`, tolerated a
+second reset and recreated a deleted owner. This covered Kubernetes writes
+and fixture readback only. Recheck the [full scenario](../../../../edgion-tests/k8s/conf/EdgionPlugins/ExtProc/DynamicTest/)
+when the CRD identity or shared owner lifecycle changes.
+
 ## Topology and regression evidence
 
 Body and Canary have different initial fixture filenames in the local and

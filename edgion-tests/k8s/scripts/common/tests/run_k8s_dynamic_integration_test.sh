@@ -38,8 +38,8 @@ fi
 
 awk '
   /^restart_gateway_after_initial_fixtures\(\) \{/ { emit = 1 }
-  /^trigger_reload\(\) \{/ { emit = 0 }
   emit { print }
+  emit && /^\}$/ { exit }
 ' "${MAIN_RUNNER}" > "${STARTUP_FUNCTION_FILE}"
 if ! grep -Fq 'restart_gateway_after_initial_fixtures()' "${STARTUP_FUNCTION_FILE}"; then
   fail "could not extract post-fixture Gateway restart function"

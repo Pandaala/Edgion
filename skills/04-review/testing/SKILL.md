@@ -47,6 +47,7 @@ before applying a decision to current code.
 - [Kubernetes dynamic scenario inventory parity](regression-guards/kubernetes-dynamic-scenario-inventory-parity.md)
 - [Sensitive-mode tests use exact subprocess isolation](regression-guards/sensitive-mode-test-subprocess-isolation.md)
 - [Kubernetes preflight accepts kubectl Node collections](regression-guards/kubernetes-preflight-node-collection.md)
+- [Isolate Kubernetes runner helpers in standalone tests](regression-guards/kubernetes-runner-helper-isolation.md)
 - [Kubernetes prepare readiness fixtures](regression-guards/kubernetes-prepare-readiness.md)
 - [Adaptive telemetry reconciliation needs destructive-set coverage](regression-guards/ai-adaptive-reconcile-needs-destructive-set-coverage.md)
 - [AI streaming client disconnect needs wire coverage](regression-guards/ai-stream-client-disconnect-needs-wire-coverage.md)

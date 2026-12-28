@@ -388,7 +388,11 @@ fi
 assert_contains "${TEMP_DIR}/missing-external-processor.log" "no ready independent ExtProc processor Pod"
 assert_not_contains "${KUBECTL_LOG}" "RUN:ExtProcTlsPolicyRecovery"
 assert_contains "${KUBECTL_LOG}" "/base/EdgionGatewayConfig_integration-shared-defaults.yaml"
-assert_contains "${KUBECTL_LOG}" 'patch edgiongatewayconfigs.edgion.io integration-shared-defaults --type=merge -p {"spec":{"outboundTls":null}}'
+# The fake kubectl cannot discover resources. Check the patch against the served CRD name.
+egc_crd="${SCRIPT_DIR}/../../../../../config/crd/edgion-crd/edgion_gateway_config_crd.yaml"
+egc_resource="$(python3 -c 'import sys, yaml; print(yaml.safe_load(sys.stdin)["metadata"]["name"])' < "${egc_crd}")"
+reset_patch='{"spec":{"outboundTls":null}}'
+assert_contains "${KUBECTL_LOG}" "CALL:patch ${egc_resource} integration-shared-defaults --type=merge -p ${reset_patch}"
 
 : > "${KUBECTL_LOG}"
 if PATH="${FAKE_BIN}:${PATH}" POD=fake-pod KUBECTL_LOG="${KUBECTL_LOG}" PORTS_CONFIG="${PORTS_CONFIG}" \

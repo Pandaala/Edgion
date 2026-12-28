@@ -6,6 +6,12 @@ metadata:
 spec:
   gatewayClassName: public-gateway
   listeners:
+    # Leave the port's hostname-less listener to ai-gateway.
     - name: http
+      hostname: ai-backend-policy-integration.example.com
+      protocol: HTTP
+      port: 31945
+    - name: missing-backend
+      hostname: missing-ai-backend-policy-integration.example.com
       protocol: HTTP
       port: 31945
