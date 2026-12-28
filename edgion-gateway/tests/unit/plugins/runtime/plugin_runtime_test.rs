@@ -1879,8 +1879,7 @@ fn canary_plugin_construction() {
         "Canary should not apply to upstream response stage"
     );
 
-    // Verify get_plugin_name works.
-    assert_eq!(PluginRuntime::get_plugin_name(&plugin), "Canary");
+    assert_eq!(plugin.type_name(), "Canary");
 }
 
 #[test]
@@ -1926,7 +1925,7 @@ fn ai_proxy_is_constructed_only_for_request_stage() {
         PluginRuntime::create_upstream_response_from_edgion(&plugin, "tenant-a"),
         CreateResult::WrongStage
     ));
-    assert_eq!(PluginRuntime::get_plugin_name(&plugin), "AiProxy");
+    assert_eq!(plugin.type_name(), "AiProxy");
 }
 
 #[test]

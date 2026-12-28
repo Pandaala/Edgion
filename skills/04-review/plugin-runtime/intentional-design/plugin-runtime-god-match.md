@@ -10,67 +10,47 @@ knowledge_type: intentional-design
 **Linked issue**: P2-06 (closed, not fixed)
 **Conclusion**: **The current central match dispatch is deliberately retained; "god object / should use registry / should use enum_dispatch / should split files by stage" fix suggestions are not accepted.**
 
-## Code Involved
+## Construction and diagnostics
 
-- `edgion-gateway/src/plugins/runtime/plugin_runtime.rs` (~987 lines)
-  - `create_request_filter_from_edgion`
-  - `create_upstream_response_filter_from_edgion`
-  - `create_upstream_response_body_filter_from_edgion`
-  - `create_upstream_response_from_edgion`
-  - `get_plugin_validation_error`
-  - `get_plugin_name`
+### 1. Keep the four stage factories exhaustive
 
-## Points That Look Like Issues (none will be fixed)
+In `edgion-gateway/src/plugins/runtime/plugin_runtime.rs`, each new variant must be
+classified by all four `create_*_from_edgion` matches. This keeps ordinary stage
+construction visible in one place and makes an omitted arm a compiler error.
+The stage builders own indexed errors and invalid-runtime handling.
 
-### 1. One File ~900 Lines, 6 Parallel Central Matches
+Resources owns diagnostic names through `EdgionPlugin::type_name()`. Gateway
+diagnostics use that accessor directly. `policy_type_name()` has a distinct purpose
+because an `InvalidConfig` marker can retain the known plugin name for policy lookup.
+Gateway `plugin_validation_error()` delegates to shared validation with specific
+handling for RegionRoute structural checks and the resolved CSRF signing key.
 
-`EdgionPlugin` has 33 variants; each new HTTP plugin requires changes at 4 places in `plugin_runtime.rs` (`use` + construction match + validation match + name match). On the surface, a textbook god object.
+### 2. Avoid distributing construction across per-plugin trait implementations
 
-**Why it will not be changed**:
+Default trait methods returning `WrongStage` could hide a missing classification.
+Runtime registration would lose compile-time exhaustiveness. Switching factory
+dispatch to `enum_dispatch` would only affect configuration construction.
+Requests already execute shared filter chains through `Arc<dyn RequestFilter>`
+and the corresponding response traits.
 
-- These matches are **exhaustive**; missing one variant causes the Rust compiler to error in multiple places. **Compile-time exhaustiveness is the core safety guarantee**; replacement with runtime registration (inventory/linkme) is forbidden.
-- The central match provides three concrete values:
-  1. **Plugin panorama in one place**: opening one file shows "which HTTP plugins the gateway supports and which stage each belongs to".
-  2. **Stage constraint is explicitly centralized**: `CreateResult::WrongStage` explicitly expresses the deployment semantic of "which plugin is allowed in which stage". Trait-ification (default impl returning WrongStage) would make this constraint **invisible**.
-  3. **Stage-specific error messages centralized**: messages like `"responseHeaderPlugins[{}] ({}): plugin is not valid for upstream response filter stage"` are clearer to maintain centrally than writing them in 33 trait impls separately.
+### 3. Keep the stage overview together
 
-### 2. "Should switch to `enum_dispatch` + per-plugin trait so adding a plugin requires no central change"
-
-This suggestion **brings no performance benefit** and is not a clear DX win:
-
-- **Hot path is untouched**: the current request path is already vtable calls on `Vec<Box<dyn RequestFilter>>`. `enum_dispatch` refactoring only touches the **central match at config-build time** (dozens of times per reload, nanoseconds), not the request path.
-- **Touching the hot path would be a different refactor**: replacing `Vec<Box<dyn RequestFilter>>` with `Vec<RequestFilterPlugin>` enum. Even doing that, vtable savings are ~5-15ns/request — 3-6 orders of magnitude smaller than JWT verification (~10-100µs) / regex matching (~µs) / Redis rate limiting (~ms); **definitely not the gateway bottleneck**. Pingora itself uses trait objects extensively for the same reason.
-- **DX net benefit is unclear**: mechanical migration of 33 variants has invisible regression risks (a trait impl with consistent signature but wrong content can compile); after trait-ification debugging is more dispersed (the stack shows `<XConfig as PluginConfigExt>::build_request` rather than the central function).
-
-### 3. "Should split into 4 files by stage"
-
-Does not solve the core pain (adding a plugin still requires changing the central dispatch); just splits the central match into 4 files. **Form-only refactor**, no substantive improvement.
+Splitting the four matches into separate files leaves the same registration
+work and makes the stage choices harder to compare.
 
 ## When to Re-Evaluate
 
-Only consider rewriting when one of these triggers:
+Revisit when at least five HTTP plugins are added in three months, a new stage
+or hook requires a rewrite, or contributors repeatedly make registration errors.
 
-- ≥ 5 new HTTP plugins added in the next 3 months (refactor cost can be amortized).
-- For other reasons (new stage model, new hook points), `plugin_runtime.rs` is being rewritten anyway; can be done along the way.
-- New developers continually make mistakes at 4 central modification points.
-
-Otherwise, **close new findings directly**, citing this document.
-
-## Fix Suggestions Not Accepted (list)
-
-- "Split into a plugin registry (inventory/linkme)"
-- "Use `enum_dispatch` to disperse the dispatch table to each plugin file"
-- "Split into 4 files by stage"
-- "Introduce a `PluginConfigExt` trait to replace the central match"
-- "God object, should be refactored"
-- "Adding a plugin requires changing 4 central places" (this is a known trade-off, not a defect)
-
-## Acceptable Small Improvements (if undertaken in the future)
-
-- Use `strum::IntoStaticStr` derive to replace the hand-written match in `get_plugin_name` (**reduces 1** central match, keeps the rest).
-- Move `get_plugin_validation_error` into the trait `PluginConfig::validation_error` (**reduces 1** central match, but each config must implement it).
-
-These two changes do not break the centralization semantic; evaluate separately.
+Seven HTTP plugins were added between October 7 and 13, 2026. Reassessment
+confirmed that a single declaration could save three edits in the same file
+for an ordinary request plugin. Defer macro generation because direct factory
+results alone cannot describe stage eligibility. For example, Wasm, ExtProc
+and Guardrail can be installed by request builders before ordinary dispatch,
+where their direct request arms return `WrongStage`. Any future prototype must
+keep exhaustive matches, preserve those construction paths, and verify placement
+against Resources `applicable_stages_by_name`.
 
 ## Related: `PluginRuntime` deliberately does NOT implement `Clone` (g2-011 fix)
 

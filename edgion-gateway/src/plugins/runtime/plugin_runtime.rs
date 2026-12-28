@@ -261,7 +261,7 @@ impl InvalidPlugins {
             EdgionPlugin::Dsl(_) => InvalidUpdatePolicy::RetainPrevious,
             _ => InvalidUpdatePolicy::ReplaceFailClosed,
         };
-        self.record_with_policy(PluginRuntime::get_plugin_name(plugin), update_policy);
+        self.record_with_policy(plugin.type_name(), update_policy);
     }
 
     fn record_non_retainable(&mut self, plugin_name: &'static str) {
@@ -628,8 +628,7 @@ impl PluginRuntime {
     /// failures always replace the generation with the canonical fail-closed
     /// request gate, including when the wrapped plugin is DSL.
     pub(crate) fn record_invalid_condition(&mut self, plugin: &EdgionPlugin) {
-        self.invalid_plugins
-            .record_non_retainable(Self::get_plugin_name(plugin));
+        self.invalid_plugins.record_non_retainable(plugin.type_name());
     }
 
     /// Record the shared validator's resource-level AiGuard/AiProxy ordering
@@ -1267,7 +1266,7 @@ impl PluginRuntime {
                 continue;
             }
             invalid_bounded_structured_entries[index] = true;
-            let plugin_name = Self::get_plugin_name(&entry.plugin);
+            let plugin_name = entry.plugin.type_name();
             self.invalid_plugins.record(&entry.plugin);
             errors.extend(
                 body_errors
@@ -1288,7 +1287,7 @@ impl PluginRuntime {
                     {
                         Some(config) => Some(config),
                         None => {
-                            let name = Self::get_plugin_name(&entry.plugin);
+                            let name = entry.plugin.type_name();
                             self.invalid_plugins.record_non_retainable(name);
                             errors.push(format!(
                                 "requestPlugins[{index}] ({name}): invalid owning LinkSys reference"
@@ -1392,7 +1391,7 @@ impl PluginRuntime {
                     {
                         Some(field) => Some(field),
                         None => {
-                            let name = Self::get_plugin_name(&entry.plugin);
+                            let name = entry.plugin.type_name();
                             self.invalid_plugins.record_non_retainable(name);
                             errors.push(format!(
                                 "requestPlugins[{index}] ({name}): invalid owning HTTP reference"
@@ -1412,7 +1411,7 @@ impl PluginRuntime {
                         {
                             Ok(input) => Some(input),
                             Err(_) => {
-                                let name = Self::get_plugin_name(&entry.plugin);
+                                let name = entry.plugin.type_name();
                                 self.invalid_plugins.record_non_retainable(name);
                                 errors.push(format!(
                                     "requestPlugins[{index}] ({name}): invalid owning HTTP configuration"
@@ -1482,7 +1481,7 @@ impl PluginRuntime {
                     _ => false,
                 };
                 if data_ref_bearing && data_entry.is_none_or(|entry| entry.validate_owner().is_err()) {
-                    let name = Self::get_plugin_name(&entry.plugin);
+                    let name = entry.plugin.type_name();
                     self.invalid_plugins.record_non_retainable(name);
                     errors.push(format!(
                         "requestPlugins[{index}] ({name}): invalid owning ConfigData reference"
@@ -1509,7 +1508,7 @@ impl PluginRuntime {
                     // can never run in the request path. `seal_fail_closed` later
                     // turns a non-empty `invalid_plugins` into a fail-closed 500.
                     if let Some(error) = &config_validation_errors[index] {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         errors.push(format!("requestPlugins[{}] ({}): {}", index, plugin_name, error));
                         entry_runtime.invalid_plugins.record(&entry.plugin);
                         break 'build_entry;
@@ -1545,7 +1544,7 @@ impl PluginRuntime {
                     let mut entry_alias = match entry.validate_alias() {
                         None => entry.alias.clone(),
                         Some(err) => {
-                            let plugin_name = Self::get_plugin_name(&entry.plugin);
+                            let plugin_name = entry.plugin.type_name();
                             errors.push(format!("requestPlugins[{}] ({}): {}", index, plugin_name, err));
                             None
                         }
@@ -1559,7 +1558,7 @@ impl PluginRuntime {
                         &mut seen_aliases,
                         entry_alias.as_deref(),
                     ) {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         errors.push(format!("requestPlugins[{}] ({}): {}", index, plugin_name, err));
                         // Drop it exactly like an invalid alias, so the entry falls back
                         // to the `#index` form of its scope. Reporting alone would not be
@@ -1575,11 +1574,11 @@ impl PluginRuntime {
                     // (see `compile_entry_dye_plan` doc comment for the severity split).
                     let dye_validation_err = entry.validate_dye();
                     if let Some(err) = &dye_validation_err {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         errors.push(format!("requestPlugins[{}] ({}): {}", index, plugin_name, err));
                     }
                     let dye_plan = if dye_validation_err.is_none() {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         Self::compile_entry_dye_plan(
                             entry.dye.as_ref(),
                             &entry.plugin,
@@ -1597,7 +1596,7 @@ impl PluginRuntime {
                     // reject it elsewhere so it is never a silent no-op. Non-fatal: the
                     // plugin still runs (ungated), but the error is surfaced.
                     if entry.body.is_some() {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         if !entry
                             .plugin
                             .accepts_body(edgion_resources::resources::edgion_plugins::BodyStage::Request)
@@ -1900,7 +1899,7 @@ impl PluginRuntime {
                             // plugin (e.g. DSL VM init failure). `Ok(None)` means
                             // "should have run but did not" — always fail-closed.
                             // Record it so `seal_fail_closed` fires.
-                            let plugin_name = Self::get_plugin_name(&entry.plugin);
+                            let plugin_name = entry.plugin.type_name();
                             errors.push(format!(
                                 "requestPlugins[{}] ({}): plugin construction failed",
                                 index, plugin_name
@@ -1911,7 +1910,7 @@ impl PluginRuntime {
                             // A plugin placed in the wrong stage array is a misconfiguration:
                             // fail closed alongside validation_error failures rather than
                             // silently no-op'ing.
-                            let plugin_name = Self::get_plugin_name(&entry.plugin);
+                            let plugin_name = entry.plugin.type_name();
                             errors.push(format!(
                                 "requestPlugins[{}] ({}): plugin is not valid for request stage",
                                 index, plugin_name
@@ -1976,7 +1975,7 @@ impl PluginRuntime {
                     // can never run in the request path. `seal_fail_closed` later
                     // turns a non-empty `invalid_plugins` into a fail-closed 500.
                     if let Some(error) = Self::response_plugin_validation_error(&entry.plugin) {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         errors.push(format!("responseHeaderPlugins[{}] ({}): {}", index, plugin_name, error));
                         entry_runtime.invalid_plugins.record(&entry.plugin);
                         break 'build_entry;
@@ -1988,7 +1987,7 @@ impl PluginRuntime {
                     let mut entry_alias = match entry.validate_alias() {
                         None => entry.alias.clone(),
                         Some(err) => {
-                            let plugin_name = Self::get_plugin_name(&entry.plugin);
+                            let plugin_name = entry.plugin.type_name();
                             errors.push(format!("responseHeaderPlugins[{}] ({}): {}", index, plugin_name, err));
                             None
                         }
@@ -2002,7 +2001,7 @@ impl PluginRuntime {
                         &mut seen_aliases,
                         entry_alias.as_deref(),
                     ) {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         errors.push(format!("responseHeaderPlugins[{}] ({}): {}", index, plugin_name, err));
                         // Drop it exactly like an invalid alias, so the entry falls back
                         // to the `#index` form of its scope. Reporting alone would not be
@@ -2018,11 +2017,11 @@ impl PluginRuntime {
                     // (see `compile_entry_dye_plan` doc comment for the severity split).
                     let dye_validation_err = entry.validate_dye();
                     if let Some(err) = &dye_validation_err {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         errors.push(format!("responseHeaderPlugins[{}] ({}): {}", index, plugin_name, err));
                     }
                     let dye_plan = if dye_validation_err.is_none() {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         Self::compile_entry_dye_plan(
                             entry.dye.as_ref(),
                             &entry.plugin,
@@ -2053,7 +2052,7 @@ impl PluginRuntime {
                             // plugin (e.g. DSL VM init failure). `Ok(None)` means
                             // "should have run but did not" — always fail-closed.
                             // Record it so `seal_fail_closed` fires.
-                            let plugin_name = Self::get_plugin_name(&entry.plugin);
+                            let plugin_name = entry.plugin.type_name();
                             errors.push(format!(
                                 "responseHeaderPlugins[{}] ({}): plugin construction failed",
                                 index, plugin_name
@@ -2064,7 +2063,7 @@ impl PluginRuntime {
                             // A plugin placed in the wrong stage array is a misconfiguration:
                             // fail closed alongside validation_error failures rather than
                             // silently no-op'ing.
-                            let plugin_name = Self::get_plugin_name(&entry.plugin);
+                            let plugin_name = entry.plugin.type_name();
                             errors.push(format!(
                             "responseHeaderPlugins[{}] ({}): plugin is not valid for upstream response filter stage",
                             index, plugin_name
@@ -2152,7 +2151,7 @@ impl PluginRuntime {
                     // can never run in the request path. `seal_fail_closed` later
                     // turns a non-empty `invalid_plugins` into a fail-closed 500.
                     if let Some(error) = Self::response_plugin_validation_error(&entry.plugin) {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         errors.push(format!("asyncResponsePlugins[{}] ({}): {}", index, plugin_name, error));
                         entry_runtime.invalid_plugins.record(&entry.plugin);
                         break 'build_entry;
@@ -2166,13 +2165,13 @@ impl PluginRuntime {
                             .plugin
                             .accepts_body(edgion_resources::resources::edgion_plugins::BodyStage::Response)
                     {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         errors.push(format!(
                             "asyncResponsePlugins[{}] ({}): body: plugin does not consume a body",
                             index, plugin_name
                         ));
                     } else if let Some(err) = entry.body.as_ref().and_then(|b| b.validation_error()) {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         errors.push(format!(
                             "asyncResponsePlugins[{}] ({}): body: {}",
                             index, plugin_name, err
@@ -2182,7 +2181,7 @@ impl PluginRuntime {
                     let mut entry_alias = match entry.validate_alias() {
                         None => entry.alias.clone(),
                         Some(err) => {
-                            let plugin_name = Self::get_plugin_name(&entry.plugin);
+                            let plugin_name = entry.plugin.type_name();
                             errors.push(format!("asyncResponsePlugins[{}] ({}): {}", index, plugin_name, err));
                             None
                         }
@@ -2196,7 +2195,7 @@ impl PluginRuntime {
                         &mut seen_aliases,
                         entry_alias.as_deref(),
                     ) {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         errors.push(format!("asyncResponsePlugins[{}] ({}): {}", index, plugin_name, err));
                         // Drop it exactly like an invalid alias, so the entry falls back
                         // to the `#index` form of its scope. Reporting alone would not be
@@ -2212,11 +2211,11 @@ impl PluginRuntime {
                     // (see `compile_entry_dye_plan` doc comment for the severity split).
                     let dye_validation_err = entry.validate_dye();
                     if let Some(err) = &dye_validation_err {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         errors.push(format!("asyncResponsePlugins[{}] ({}): {}", index, plugin_name, err));
                     }
                     let dye_plan = if dye_validation_err.is_none() {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         Self::compile_entry_dye_plan(
                             entry.dye.as_ref(),
                             &entry.plugin,
@@ -2273,7 +2272,7 @@ impl PluginRuntime {
                             // plugin (e.g. DSL VM init failure). `Ok(None)` means
                             // "should have run but did not" — always fail-closed.
                             // Record it so `seal_fail_closed` fires.
-                            let plugin_name = Self::get_plugin_name(&entry.plugin);
+                            let plugin_name = entry.plugin.type_name();
                             errors.push(format!(
                                 "asyncResponsePlugins[{}] ({}): plugin construction failed",
                                 index, plugin_name
@@ -2284,7 +2283,7 @@ impl PluginRuntime {
                             // A plugin placed in the wrong stage array is a misconfiguration:
                             // fail closed alongside validation_error failures rather than
                             // silently no-op'ing.
-                            let plugin_name = Self::get_plugin_name(&entry.plugin);
+                            let plugin_name = entry.plugin.type_name();
                             errors.push(format!(
                                 "asyncResponsePlugins[{}] ({}): plugin is not valid for upstream response stage",
                                 index, plugin_name
@@ -2349,7 +2348,7 @@ impl PluginRuntime {
                     // can never run in the request path. `seal_fail_closed` later
                     // turns a non-empty `invalid_plugins` into a fail-closed 500.
                     if let Some(error) = Self::response_plugin_validation_error(&entry.plugin) {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         errors.push(format!("responseBodyPlugins[{}] ({}): {}", index, plugin_name, error));
                         entry_runtime.invalid_plugins.record(&entry.plugin);
                         break 'build_entry;
@@ -2361,7 +2360,7 @@ impl PluginRuntime {
                     let mut entry_alias = match entry.validate_alias() {
                         None => entry.alias.clone(),
                         Some(err) => {
-                            let plugin_name = Self::get_plugin_name(&entry.plugin);
+                            let plugin_name = entry.plugin.type_name();
                             errors.push(format!("responseBodyPlugins[{}] ({}): {}", index, plugin_name, err));
                             None
                         }
@@ -2375,7 +2374,7 @@ impl PluginRuntime {
                         &mut seen_aliases,
                         entry_alias.as_deref(),
                     ) {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         errors.push(format!("responseBodyPlugins[{}] ({}): {}", index, plugin_name, err));
                         // Drop it exactly like an invalid alias, so the entry falls back
                         // to the `#index` form of its scope. Reporting alone would not be
@@ -2391,11 +2390,11 @@ impl PluginRuntime {
                     // (see `compile_entry_dye_plan` doc comment for the severity split).
                     let dye_validation_err = entry.validate_dye();
                     if let Some(err) = &dye_validation_err {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         errors.push(format!("responseBodyPlugins[{}] ({}): {}", index, plugin_name, err));
                     }
                     let dye_plan = if dye_validation_err.is_none() {
-                        let plugin_name = Self::get_plugin_name(&entry.plugin);
+                        let plugin_name = entry.plugin.type_name();
                         Self::compile_entry_dye_plan(
                             entry.dye.as_ref(),
                             &entry.plugin,
@@ -2427,7 +2426,7 @@ impl PluginRuntime {
                             // plugin (e.g. DSL VM init failure). `Ok(None)` means
                             // "should have run but did not" — always fail-closed.
                             // Record it so `seal_fail_closed` fires.
-                            let plugin_name = Self::get_plugin_name(&entry.plugin);
+                            let plugin_name = entry.plugin.type_name();
                             errors.push(format!(
                                 "responseBodyPlugins[{}] ({}): plugin construction failed",
                                 index, plugin_name
@@ -2438,7 +2437,7 @@ impl PluginRuntime {
                             // A plugin placed in the wrong stage array is a misconfiguration:
                             // fail closed alongside validation_error failures rather than
                             // silently no-op'ing.
-                            let plugin_name = Self::get_plugin_name(&entry.plugin);
+                            let plugin_name = entry.plugin.type_name();
                             errors.push(format!(
                             "responseBodyPlugins[{}] ({}): plugin is not valid for upstream response body filter stage",
                             index, plugin_name
@@ -2899,69 +2898,6 @@ impl PluginRuntime {
             | EdgionPlugin::Canary(_)
             | EdgionPlugin::GeoIpLocation(_)
             | EdgionPlugin::Dsl(_) => CreateResult::WrongStage,
-        }
-    }
-
-    /// Get plugin type name for error messages
-    fn get_plugin_name(plugin: &EdgionPlugin) -> &'static str {
-        match plugin {
-            EdgionPlugin::Unsupported => "Unsupported",
-            EdgionPlugin::InvalidConfig(_) => "InvalidConfig",
-            EdgionPlugin::RequestHeaderModifier(_) => "RequestHeaderModifier",
-            EdgionPlugin::RequestRedirect(_) => "RequestRedirect",
-            EdgionPlugin::ResponseHeaderModifier(_) => "ResponseHeaderModifier",
-            EdgionPlugin::BasicAuth(_) => "BasicAuth",
-            EdgionPlugin::AiProxy(_) => "AiProxy",
-            EdgionPlugin::Cors(_) => "Cors",
-            EdgionPlugin::Csrf(_) => "Csrf",
-            EdgionPlugin::CredentialInjector(_) => "CredentialInjector",
-            EdgionPlugin::IpRestriction(_) => "IpRestriction",
-            EdgionPlugin::RequestAccessPolicy(_) => "RequestAccessPolicy",
-            EdgionPlugin::GeoIpLocation(_) => "GeoIpLocation",
-            EdgionPlugin::Canary(_) => "Canary",
-            EdgionPlugin::JwtAuth(_) => "JwtAuth",
-            EdgionPlugin::JweDecrypt(_) => "JweDecrypt",
-            EdgionPlugin::JsonSchemaValidation(_) => "JsonSchemaValidation",
-            EdgionPlugin::RestToGraphql(_) => "RestToGraphql",
-            EdgionPlugin::GraphqlGuard(_) => "GraphqlGuard",
-            EdgionPlugin::GraphqlSafelist(_) => "GraphqlSafelist",
-            EdgionPlugin::GraphqlRateLimit(_) => "GraphqlRateLimit",
-            EdgionPlugin::GraphqlOperationRouter(_) => "GraphqlOperationRouter",
-            EdgionPlugin::GrpcJsonTranscoder(_) => "GrpcJsonTranscoder",
-            EdgionPlugin::FormJsonTransform(_) => "FormJsonTransform",
-            EdgionPlugin::HmacAuth(_) => "HmacAuth",
-            EdgionPlugin::HeaderCertAuth(_) => "HeaderCertAuth",
-            EdgionPlugin::KeyAuth(_) => "KeyAuth",
-            EdgionPlugin::LdapAuth(_) => "LdapAuth",
-            EdgionPlugin::Mock(_) => "Mock",
-            EdgionPlugin::ProxyRewrite(_) => "ProxyRewrite",
-            EdgionPlugin::RequestBodyBuffer(_) => "RequestBodyBuffer",
-            EdgionPlugin::ResponseCache(_) => "ResponseCache",
-            EdgionPlugin::RequestRestriction(_) => "RequestRestriction",
-            EdgionPlugin::RateLimitLocal(_) => "RateLimitLocal",
-            EdgionPlugin::RateLimitRedis(_) => "RateLimitRedis",
-            EdgionPlugin::CtxSet(_) => "CtxSet",
-            EdgionPlugin::WebhookKeyGet(_) => "WebhookKeyGet",
-            EdgionPlugin::DirectEndpoint(_) => "DirectEndpoint",
-            EdgionPlugin::RealIp(_) => "RealIp",
-            EdgionPlugin::RequestId(_) => "RequestId",
-            EdgionPlugin::ForwardAuth(_) => "ForwardAuth",
-            EdgionPlugin::OpenidConnect(_) => "OpenidConnect",
-            EdgionPlugin::DebugAccessLogToHeader(_) => "DebugAccessLogToHeader",
-            EdgionPlugin::ResponseRewrite(_) => "ResponseRewrite",
-            EdgionPlugin::BandwidthLimit(_) => "BandwidthLimit",
-            EdgionPlugin::AllEndpointStatus(_) => "AllEndpointStatus",
-            EdgionPlugin::DynamicInternalUpstream(_) => "DynamicInternalUpstream",
-            EdgionPlugin::DynamicExternalUpstream(_) => "DynamicExternalUpstream",
-            EdgionPlugin::FaultInjection(_) => "FaultInjection",
-            EdgionPlugin::UrlRewrite(_) => "UrlRewrite",
-            EdgionPlugin::RequestMirror(_) => "RequestMirror",
-            EdgionPlugin::Dsl(_) => "Dsl",
-            EdgionPlugin::RegionRoute(_) => "RegionRoute",
-            EdgionPlugin::ExtProc(_) => "ExtProc",
-            EdgionPlugin::Guardrail(_) => "Guardrail",
-            EdgionPlugin::AiGuard(_) => "AiGuard",
-            EdgionPlugin::Wasm(_) => "Wasm",
         }
     }
 

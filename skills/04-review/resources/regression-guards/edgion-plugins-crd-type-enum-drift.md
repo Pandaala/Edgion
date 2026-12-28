@@ -39,7 +39,8 @@ KeyGet variants still require their own schema and snapshot changes.
 
 ## Verification boundary
 
-Historical September 11 checks are not evidence for this change. See the current implementation
-record under `tasks/todo/http-plugin-wiring-plan/03-implementation-plan.md` for fresh results.
+Run `cargo test -p edgion-resources --test plugin_crd_type_coverage --test stream_plugin_crd_type_coverage --test plugin_crd_condition_coverage`
+to check the open discriminators and nested condition schemas. For runtime rejection and
+recovery coverage, see [unknown plugin handling](../intentional-design/unknown-plugin-variant-strict-enum.md).
 Re-evaluate when stage structure, the supported-type schema extraction, or nested condition
 accessors change. No live Kubernetes test is implied by a passing static schema guard.

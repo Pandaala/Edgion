@@ -172,9 +172,9 @@ You typically touch at least these locations:
 5. `edgion-gateway/src/plugins/http/<your_plugin>/mod.rs`
 6. `edgion-gateway/src/plugins/http/<your_plugin>/plugin.rs`
 7. `edgion-gateway/src/plugins/http/mod.rs`
-8. `edgion-gateway/src/plugins/runtime/plugin_runtime.rs` — `get_plugin_name` plus all four
-   `create_*_from_edgion` constructors (the three where the plugin is invalid take a
-   `CreateResult::WrongStage` arm).
+8. `edgion-gateway/src/plugins/runtime/plugin_runtime.rs` — all four exhaustive
+   `create_*_from_edgion` matches. For an ordinary request-only plugin, construct it
+   in the request factory and return `CreateResult::WrongStage` in the other three.
 
 One more that the compiler does **not** catch:
 
@@ -292,10 +292,10 @@ Functions you typically need to change:
 - `create_upstream_response_filter_from_edgion()`
 - `create_upstream_response_from_edgion()`
 - `create_upstream_response_body_filter_from_edgion()`
-- `get_plugin_validation_error()`
-- `get_plugin_name()`
 
-If you only modify the enum without modifying these constructors, the Gateway will not execute your plugin.
+Gateway diagnostics use `EdgionPlugin::type_name()` from Resources. Keep shared validation
+in Resources. Gateway `plugin_validation_error()` handles runtime-specific checks such
+as the resolved CSRF signing key and uses structural validation for RegionRoute.
 
 ### 6. If the plugin depends on Secrets, wire the Controller resolution chain
 

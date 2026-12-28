@@ -27,8 +27,7 @@ const REJECT_BODY: Bytes = Bytes::from_static(br#"{"message":"plugin configurati
 /// Request-stage filter that unconditionally rejects the request with 500.
 ///
 /// Holds the names of the invalid plugins purely for access-log diagnostics.
-/// Plugin type names are `&'static str` (see `PluginRuntime::get_plugin_name`),
-/// so no allocation is needed to carry them.
+/// `EdgionPlugin::type_name` returns `&'static str`, so the names need no allocation.
 pub struct RejectFilter {
     invalid_plugins: Vec<&'static str>,
 }
