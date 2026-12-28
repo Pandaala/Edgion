@@ -11,7 +11,7 @@ knowledge_type: regression-guards
 
 ## Conclusion
 
-Both downstream mTLS CA-loading paths parse the whole CA bundle and add **every** certificate to the `X509Store`:
+Both downstream mTLS CA-loading paths parse the whole CA bundle and add every distinct certificate to the `X509Store`:
 
 - EdgionTls `clientAuth.caSecretRef`
 - Gateway `frontendValidation` CA secrets
@@ -57,11 +57,26 @@ CA load.
 - Gateway API conformance unaffected: multi-PEM mTLS CA bundles are not exercised
   by the GATEWAY-TLS conformance suite.
 
+## Decoded certificate ownership
+
+In `edgion-common/src/tls_validation.rs`, `parse_ordered_certificate_pem` moves
+each decoded `Pem.contents` into `certificates_der` after checking the DER
+remainder and certificate count. Only `parse_canonical_ca_bundle` sorts and
+deduplicates the result. The [serving chain](edgion-tls-serving-chain-install.md)
+retains input order and duplicates, with the leaf first.
+
+The separate `parse_leaf_cert` helper moves the first PEM buffer into
+`der_data`, borrows it to extract validity bounds, and returns it for SAN
+validation. It does not replace strict chain parsing during key matching.
+Both helpers previously cloned the buffer before dropping its original owner.
+Recheck ownership if the decoder starts lending bytes or another consumer
+needs the original buffer.
+
 ## Regression guard
 
-Unit tests in `edgion-gateway/src/tls/store/compiled_tls.rs`:
+Unit tests in `edgion-gateway/tests/unit/tls/store/compiled_tls_test.rs`:
 - `ca_bundle_loads_all_pem_blocks` — 3-block bundle (rcgen self-signed) asserts
-  all three certs are added.
+  the returned digest covers all three distinct certificates.
 - `ca_bundle_rejects_empty_or_garbage` — empty and non-PEM input both error.
 
 Integration test (`edgion-tests/src/client/suites/edgion_tls/mtls/mtls.rs`):
@@ -99,3 +114,8 @@ Do not re-file backend CA bundle reports against tls-06.
 ## Resolution references
 
 - `tls-06` — 2026-05-20.
+- `IMPROVE-COMMON-01` — fixed both redundant DER copies. Source inspection
+  verified the moves. `cargo test -p edgion-common --lib tls_validation`
+  passed all 36 tests before and after the change, including duplicate handling,
+  input limits, malformed bundles, validity and key matching. Allocation
+  counts were not measured.
