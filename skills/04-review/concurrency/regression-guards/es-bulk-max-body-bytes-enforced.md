@@ -1,19 +1,61 @@
 ---
 name: es-bulk-max-body-bytes-enforced
-description: Read when reviewing LinkSys Elasticsearch bulk findings about EsBulkConfig.max_body_bytes being configured/clamped but flush_batch never enforcing it / operator-supplied request-body ceiling silently bypassed.
+description: Use when reviewing Elasticsearch Bulk NDJSON preparation, byte limits, sub-batch ownership or retry sizing.
 knowledge_type: regression-guards
 ---
 
-# LinkSys Elasticsearch bulk `max_body_bytes` enforcement (link-sys-F002)
+# Elasticsearch Bulk request size and preparation
 
-**Status / verdict**: fixed (link-sys-F002, 2026-05-25)
+## Conclusion and scope
 
-When reviewing findings of the form "`EsBulkConfig.max_body_bytes` is configured/clamped but `flush_batch` never enforces it / the bulk NDJSON body is built for the whole batch with no size check / the operator-supplied request-body ceiling is silently bypassed": **fixed (link-sys-F002, 2026-05-25)**. `flush_batch` (`edgion-gateway/src/link_sys/providers/elasticsearch/bulk.rs`) now partitions the batch via `partition_into_sub_batches` (per-doc cost = `ndjson_header_line(index).len() + 2 + doc.len()`) and sends each sub-batch through the extracted `send_bulk_request`; a single doc exceeding the limit is dropped with an aggregated warning. The common in-limit case yields one sub-batch byte-identical to before. Re-reports of the "max_body_bytes not enforced" form are not accepted; verify `flush_batch` calls `partition_into_sub_batches` before re-reporting. Distinct from gateway-infra-02 (NDJSON header escaping in the same file).
+Gateway LinkSys `flush_batch` in `edgion-gateway/src/link_sys/providers/elasticsearch/bulk.rs`
+resolves the index once and serializes one [escaped index action](../../security/regression-guards/es-ndjson-index-header-serde-json.md)
+for the flush. Each document costs the action's UTF-8 byte length, its own byte
+length and two line feeds. `partition_into_sub_batches` keeps equality with
+`EsBulkConfig.max_body_bytes`, drops individually oversized documents with one
+aggregate warning, and preserves the order of the rest.
 
-## Historical resolution evidence: gateway-infra-02
+## Rationale and evidence
 
-ES bulk NDJSON index-action header now built via `serde_json::json!({"index":{"_index":index_name}})` + `to_string` (hoisted out of the per-doc loop, constant per batch) instead of raw `format!(r#"{{"index":{{"_index":"{}"}}}}"#, index_name)`. `build_ndjson_body` (`edgion-gateway/src/link_sys/providers/elasticsearch/bulk.rs`) escapes any `"`/`\` in the index name so the wire body stays valid NDJSON. Not remotely exploitable today (`index_name` = operator `index_prefix` + chrono date, no user input); the value was robustness against an operator typo / future dynamic index name breaking the whole batch. Output is byte-identical for valid names (no behavior change). Unit regression `test_ndjson_body_escapes_special_chars_in_index_name`. Document bodies were already safe (`AccessLogEntry::to_json()` uses serde_json). Re-reports of the raw-`format!` form are not accepted; verify the current `build_ndjson_body` uses serde_json before re-reporting.
+The original sender did not enforce the configured limit (link-sys-F002).
+After partitioning was added, the sender still discarded the action used for
+sizing and the accumulated lengths. It copied each reference array, serialized
+the action again on every attempt and reserved 256 bytes per document.
+
+`SubBatch` now moves `docs` and `wire_bytes` together into the sender.
+`encode_ndjson` reserves that length for an independently owned request body
+on each attempt. Transport and 5xx retries keep the current set. For
+[correlated item-level 429s](es-bulk-item-level-429-retry.md), the classifier
+returns strictly increasing indices into the current attempt. In-place
+compaction writes at or before each source position, then truncates the
+reference array. Only retained entries contribute to the next byte count.
+
+## Alternatives and limits
+
+The limit bounds a single outgoing body. Original documents, references,
+the action and transport buffers can coexist. This change does not establish
+a heap bound, improve delivery guarantees or alter the shared retry budget,
+ambiguous receipt handling or [shutdown drain](es-bulk-shutdown-cancellation.md).
+
+## Verification and re-evaluation
+
+In `edgion-gateway/tests/unit/link_sys/providers/elasticsearch/bulk_test.rs`,
+`split_bulk_reuses_escaped_header_and_reduces_preparation_allocations`
+compares exact bytes and allocation calls with the former preparation pattern
+using the same partitioner. It covers escaping, multibyte documents, four
+exact-limit bodies and an oversized drop. This is a local preparation
+comparison, not a throughput or network benchmark.
+`bulk_repeated_429_uses_current_positions_and_exact_wire_bytes` checks two
+successive subset selections. Test builds check encoded length against the
+computed byte count on each attempt.
+
+Revisit if actions vary per document, framing changes, or response
+classification can return unordered, duplicate or uncorrelated positions.
 
 ## Resolution references
 
-- `gateway-infra-02` — 2026-05-24.
+- link-sys-F002 — body limit enforcement fixed on 2026-05-25.
+- gateway-infra-02 — JSON escaping fixed on 2026-05-24. The original Value
+  serialization was subsequently replaced by borrowed typed serialization.
+- IMPROVE-GATEWAY-05 — confirmed duplicate preparation, corrected in the
+  background sender.

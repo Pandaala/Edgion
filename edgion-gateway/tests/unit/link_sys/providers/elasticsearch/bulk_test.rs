@@ -60,6 +60,15 @@ fn assert_date_format_drop(event: &BulkEvent, count: u64) {
     assert_eq!(event.dropped_documents, Some(count));
 }
 
+const TEST_HEADER: &str = r#"{"index":{"_index":"test"}}"#;
+
+fn test_sub_batch<'a>(docs: &[&'a str]) -> SubBatch<'a> {
+    SubBatch {
+        docs: docs.to_vec(),
+        wire_bytes: docs.iter().map(|doc| TEST_HEADER.len() + 2 + doc.len()).sum(),
+    }
+}
+
 #[tokio::test]
 async fn endpoint_secrets_are_absent_from_bulk_network_diagnostics() {
     use tracing_subscriber::layer::SubscriberExt;
@@ -76,8 +85,8 @@ async fn endpoint_secrets_are_absent_from_bulk_network_diagnostics() {
     let (_tx, rx) = watch::channel(false);
     send_bulk_request_using(
         |_| std::future::ready(Err(failure.take().unwrap())),
-        &["doc"],
-        "test",
+        test_sub_batch(&["doc"]),
+        TEST_HEADER,
         &test_bulk_config(0, std::time::Duration::ZERO),
         &health,
         &AtomicU64::new(0),
@@ -335,14 +344,15 @@ fn test_partition_single_sub_batch_when_within_limit() {
     let (batches, dropped) = partition_into_sub_batches(&docs, 0, 1024);
     assert_eq!(dropped, 0);
     assert_eq!(batches.len(), 1);
-    assert_eq!(batches[0], vec!["aaaa", "bbbb", "cccc"]);
+    assert_eq!(batches[0].docs, vec!["aaaa", "bbbb", "cccc"]);
+    assert_eq!(batches[0].wire_bytes, 12);
 }
 
 #[test]
 fn test_partition_splits_on_byte_budget() {
     // Each doc costs per_doc_overhead(1) + len(4) = 5 bytes. With a 12-byte
     // limit, two docs (10 B) fit but a third (15 B) would exceed, so the
-    // batch splits 2 + 1.
+    // batch splits 2 + 2.
     let docs = vec![
         "aaaa".to_string(),
         "bbbb".to_string(),
@@ -352,19 +362,22 @@ fn test_partition_splits_on_byte_budget() {
     let (batches, dropped) = partition_into_sub_batches(&docs, 1, 12);
     assert_eq!(dropped, 0);
     assert_eq!(batches.len(), 2);
-    assert_eq!(batches[0], vec!["aaaa", "bbbb"]);
-    assert_eq!(batches[1], vec!["cccc", "dddd"]);
+    assert_eq!(batches[0].docs, vec!["aaaa", "bbbb"]);
+    assert_eq!(batches[1].docs, vec!["cccc", "dddd"]);
+    assert_eq!(batches[0].wire_bytes, 10);
+    assert_eq!(batches[1].wire_bytes, 10);
 }
 
 #[test]
 fn test_partition_drops_oversized_single_doc() {
     // The middle doc alone (overhead 1 + len 20 = 21 B) exceeds the 10-byte
-    // limit and is dropped; the two small docs each fit in their own batch.
+    // limit and is dropped; the two small docs still fit together.
     let docs = vec!["aa".to_string(), "x".repeat(20), "bb".to_string()];
     let (batches, dropped) = partition_into_sub_batches(&docs, 1, 10);
     assert_eq!(dropped, 1);
-    let kept: Vec<&str> = batches.iter().flatten().copied().collect();
-    assert_eq!(kept, vec!["aa", "bb"]);
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].docs, vec!["aa", "bb"]);
+    assert_eq!(batches[0].wire_bytes, 6);
 }
 
 #[test]
@@ -382,7 +395,57 @@ fn test_partition_doc_exactly_at_limit_is_kept() {
     let (batches, dropped) = partition_into_sub_batches(&docs, 2, 10);
     assert_eq!(dropped, 0);
     assert_eq!(batches.len(), 1);
-    assert_eq!(batches[0].len(), 1);
+    assert_eq!(batches[0].docs.len(), 1);
+    assert_eq!(batches[0].wire_bytes, 10);
+}
+
+#[test]
+fn split_bulk_reuses_escaped_header_and_reduces_preparation_allocations() {
+    use crate::test_allocation_counter::count_allocations;
+
+    let index = "logs-\"\\π";
+    let header = r#"{"index":{"_index":"logs-\"\\π"}}"#;
+    let doc = r#"{"message":"café"}"#;
+    let expected = format!("{header}\n{doc}\n").repeat(2);
+    let limit = expected.len();
+    let mut docs = vec![doc.to_owned(); 8];
+    docs.insert(1, "x".repeat(limit));
+
+    // Hold partitioning constant. Model the former per-send reference copy,
+    // repeated header serialization and 256-byte capacity estimate.
+    let (reference, before) = count_allocations(|| {
+        let overhead = ndjson_header_line(index).len() + 2;
+        let (batches, _) = partition_into_sub_batches(&docs, overhead, limit);
+        let mut bodies = Vec::new();
+        for batch in &batches {
+            let pending = batch.docs.to_vec();
+            let mut body = String::with_capacity(pending.len() * 256);
+            let action = ndjson_header_line(index);
+            for item in pending {
+                body.push_str(&action);
+                body.push('\n');
+                body.push_str(item);
+                body.push('\n');
+            }
+            bodies.push(body);
+        }
+        bodies
+    });
+    let (actual, after) = count_allocations(|| {
+        let action = ndjson_header_line(index);
+        let (batches, dropped) = partition_into_sub_batches(&docs, action.len() + 2, limit);
+        assert_eq!(dropped, 1);
+        let mut bodies = Vec::new();
+        for batch in batches {
+            assert_eq!(batch.wire_bytes, limit);
+            bodies.push(encode_ndjson(&batch.docs, &action, batch.wire_bytes));
+        }
+        bodies
+    });
+    assert_eq!(actual, vec![expected; 4]);
+    assert_eq!(actual, reference);
+    eprintln!("Split bulk preparation allocations: reference={before}, prepared={after}");
+    assert!(after < before);
 }
 
 fn assert_bulk_request(client: &Client, body: String, expected_docs: &[&str]) {
@@ -421,8 +484,8 @@ async fn test_send_bulk_request_retries_only_429_items() {
             };
             std::future::ready(Ok(scripted_response(200, receipt)))
         },
-        &docs,
-        "test",
+        test_sub_batch(&docs),
+        TEST_HEADER,
         &test_bulk_config(3, std::time::Duration::ZERO),
         &healthy,
         &AtomicU64::new(0),
@@ -449,8 +512,8 @@ async fn test_send_bulk_request_degrades_after_429_retry_budget_is_exhausted() {
             let receipt = r#"{"errors":true,"items":[{"index":{"status":429}}]}"#;
             std::future::ready(Ok(scripted_response(200, receipt)))
         },
-        &docs,
-        "test",
+        test_sub_batch(&docs),
+        TEST_HEADER,
         &test_bulk_config(2, std::time::Duration::ZERO),
         &healthy,
         &AtomicU64::new(0),
@@ -478,8 +541,8 @@ async fn shutdown_wins_when_retry_timer_is_also_ready() {
                 attempts.set(attempts.get() + 1);
                 std::future::ready(Ok(scripted_response(503, "")))
             },
-            &["doc"],
-            "test",
+            test_sub_batch(&["doc"]),
+            TEST_HEADER,
             &config,
             &health,
             &last_flip,
@@ -548,8 +611,8 @@ async fn test_send_bulk_request_aborts_retry_on_shutdown() {
             attempts += 1;
             std::future::ready(Ok(scripted_response(503, "")))
         },
-        &["doc"],
-        "test",
+        test_sub_batch(&["doc"]),
+        TEST_HEADER,
         &test_bulk_config(10, std::time::Duration::from_secs(5)),
         &healthy,
         &AtomicU64::new(0),
@@ -687,8 +750,8 @@ async fn scripted_bulk_ambiguous_receipts_do_not_replay_and_obey_retirement_fenc
                         attempts += 1;
                         std::future::ready(Ok(scripted_response(200, receipt.to_owned())))
                     },
-                    &["doc"],
-                    "test",
+                    test_sub_batch(&["doc"]),
+                    TEST_HEADER,
                     &config,
                     &health,
                     &flip,
@@ -717,8 +780,8 @@ async fn scripted_bulk_read_failure_is_ambiguous_and_errors_false_bypasses_corre
             let failed = futures::stream::iter([Err::<Bytes, _>(std::io::Error::other("private-body-error"))]);
             std::future::ready(Ok(scripted_response(200, reqwest::Body::wrap_stream(failed))))
         },
-        &["doc"],
-        "test",
+        test_sub_batch(&["doc"]),
+        TEST_HEADER,
         &config,
         &health,
         &flip,
@@ -734,8 +797,8 @@ async fn scripted_bulk_read_failure_is_ambiguous_and_errors_false_bypasses_corre
             attempts += 1;
             std::future::ready(Ok(scripted_response(200, r#"{"errors":false,"items":[]}"#)))
         },
-        &["doc"],
-        "test",
+        test_sub_batch(&["doc"]),
+        TEST_HEADER,
         &config,
         &health,
         &flip,
@@ -746,6 +809,45 @@ async fn scripted_bulk_read_failure_is_ambiguous_and_errors_false_bypasses_corre
     .await;
     assert_eq!(attempts, 2);
     assert!(health.load());
+}
+
+#[tokio::test(start_paused = true)]
+async fn bulk_repeated_429_uses_current_positions_and_exact_wire_bytes() {
+    let header = ndjson_header_line("log-\"π");
+    let docs = ["1", "222", r#""é""#, "44444"].map(String::from);
+    let mut config = test_bulk_config(2, std::time::Duration::ZERO);
+    config.max_body_bytes = build_ndjson_body(&docs, "log-\"π").len();
+    let (mut batches, dropped) = partition_into_sub_batches(&docs, header.len() + 2, config.max_body_bytes);
+    assert_eq!((batches.len(), dropped), (1, 0));
+    let (_tx, rx) = watch::channel(false);
+    let mut bodies = Vec::new();
+    send_bulk_request_using(
+        |body| {
+            bodies.push(body);
+            let receipt = match bodies.len() {
+                1 => r#"{"errors":true,"items":[{"index":{"status":201}},{"index":{"status":429}},{"index":{"status":429}},{"index":{"status":400}}]}"#,
+                2 => r#"{"errors":true,"items":[{"index":{"status":201}},{"index":{"status":429}}]}"#,
+                3 => r#"{"errors":false}"#,
+                _ => panic!("unexpected extra attempt"),
+            };
+            std::future::ready(Ok(scripted_response(200, receipt)))
+        },
+        batches.pop().unwrap(),
+        &header,
+        &config,
+        &Arc::new(PublishedHealth::new(true)),
+        &AtomicU64::new(0),
+        "test/es",
+        &rx,
+        &AtomicBool::new(false),
+    )
+    .await;
+    assert_eq!(bodies.len(), 3);
+    for (body, subset) in bodies.iter().zip([&docs[..], &docs[1..3], &docs[2..3]]) {
+        let expected: String = subset.iter().map(|doc| format!("{header}\n{doc}\n")).collect();
+        assert_eq!(body.as_bytes(), expected.as_bytes());
+        assert!(body.len() <= config.max_body_bytes);
+    }
 }
 
 #[tokio::test]
@@ -771,8 +873,8 @@ async fn scripted_bulk_mixed_5xx_and_429_share_budget_and_keep_ordered_subset() 
             bodies.push(body);
             std::future::ready(Ok(responses.pop_front().expect("shared budget exceeded")))
         },
-        &["success", "retry-first", "permanent", "retry-second"],
-        "test",
+        test_sub_batch(&["success", "retry-first", "permanent", "retry-second"]),
+        TEST_HEADER,
         &config,
         &health,
         &flip,
@@ -821,8 +923,8 @@ async fn cancelling_pending_bulk_reception_drops_stream_without_replay_or_health
                 reqwest::Body::wrap_stream(PendingReceipt(Arc::clone(&dropped))),
             )))
         },
-        &["doc"],
-        "test",
+        test_sub_batch(&["doc"]),
+        TEST_HEADER,
         &config,
         &health,
         &flip,

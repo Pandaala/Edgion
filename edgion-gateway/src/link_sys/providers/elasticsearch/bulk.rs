@@ -246,11 +246,8 @@ async fn flush_batch(
     };
     let bulk_url = format!("{}/_bulk", endpoint);
 
-    // Per-document wire cost: header line + '\n' + doc + '\n'. The header line
-    // is constant for the batch, so its length is computed once here.
-    let per_doc_overhead = ndjson_header_line(&index_name).len() + 2;
-
-    let (sub_batches, dropped) = partition_into_sub_batches(&docs, per_doc_overhead, config.max_body_bytes);
+    let header_line = ndjson_header_line(&index_name);
+    let (sub_batches, dropped) = partition_into_sub_batches(&docs, header_line.len() + 2, config.max_body_bytes);
     if dropped > 0 {
         tracing::warn!(
             "ES [{}] bulk: dropped {} document(s) each exceeding max_body_bytes ({})",
@@ -260,7 +257,7 @@ async fn flush_batch(
         );
     }
 
-    for sub_batch in &sub_batches {
+    for sub_batch in sub_batches {
         // The final drain (shutdown arm / channel-closed arm) calls this with
         // `shutdown` already signaled, so every sub-batch must still be sent to
         // honor the "flush buffered docs before exit" contract. Bounding the
@@ -271,7 +268,7 @@ async fn flush_batch(
             client,
             &bulk_url,
             sub_batch,
-            &index_name,
+            &header_line,
             config,
             healthy,
             last_flip_log,
@@ -280,6 +277,26 @@ async fn flush_batch(
             retired,
         )
         .await;
+    }
+}
+
+#[derive(Default)]
+struct SubBatch<'a> {
+    docs: Vec<&'a str>,
+    wire_bytes: usize,
+}
+
+impl SubBatch<'_> {
+    fn retain_retryable(&mut self, indices: &[usize], per_doc_overhead: usize) {
+        // classify_bulk_items returns strictly increasing positions in this attempt.
+        // Each write is at or before its read, so unread documents stay intact.
+        self.wire_bytes = 0;
+        for (target, &source) in indices.iter().enumerate() {
+            let doc = self.docs[source];
+            self.docs[target] = doc;
+            self.wire_bytes += per_doc_overhead + doc.len();
+        }
+        self.docs.truncate(indices.len());
     }
 }
 
@@ -294,10 +311,9 @@ fn partition_into_sub_batches(
     docs: &[String],
     per_doc_overhead: usize,
     max_body_bytes: usize,
-) -> (Vec<Vec<&str>>, usize) {
-    let mut sub_batches: Vec<Vec<&str>> = Vec::new();
-    let mut current: Vec<&str> = Vec::new();
-    let mut current_bytes = 0usize;
+) -> (Vec<SubBatch<'_>>, usize) {
+    let mut sub_batches = Vec::new();
+    let mut current = SubBatch::default();
     let mut dropped = 0usize;
 
     for doc in docs {
@@ -306,14 +322,13 @@ fn partition_into_sub_batches(
             dropped += 1;
             continue;
         }
-        if !current.is_empty() && current_bytes + doc_cost > max_body_bytes {
+        if current.wire_bytes + doc_cost > max_body_bytes {
             sub_batches.push(std::mem::take(&mut current));
-            current_bytes = 0;
         }
-        current.push(doc);
-        current_bytes += doc_cost;
+        current.docs.push(doc);
+        current.wire_bytes += doc_cost;
     }
-    if !current.is_empty() {
+    if !current.docs.is_empty() {
         sub_batches.push(current);
     }
 
@@ -352,8 +367,8 @@ fn bulk_request(client: &Client, bulk_url: &str, body: String) -> reqwest::Reque
 async fn send_bulk_request(
     client: &Client,
     bulk_url: &str,
-    docs: &[&str],
-    index_name: &str,
+    batch: SubBatch<'_>,
+    header_line: &str,
     config: &EsBulkConfig,
     healthy: &Arc<PublishedHealth>,
     last_flip_log: &AtomicU64,
@@ -363,8 +378,8 @@ async fn send_bulk_request(
 ) {
     send_bulk_request_using(
         |body| bulk_request(client, bulk_url, body).send(),
-        docs,
-        index_name,
+        batch,
+        header_line,
         config,
         healthy,
         last_flip_log,
@@ -378,8 +393,8 @@ async fn send_bulk_request(
 #[allow(clippy::too_many_arguments)]
 async fn send_bulk_request_using<F, Fut>(
     mut send: F,
-    docs: &[&str],
-    index_name: &str,
+    mut pending: SubBatch<'_>,
+    header_line: &str,
     config: &EsBulkConfig,
     healthy: &Arc<PublishedHealth>,
     last_flip_log: &AtomicU64,
@@ -390,12 +405,11 @@ async fn send_bulk_request_using<F, Fut>(
     F: FnMut(String) -> Fut,
     Fut: std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
 {
-    let mut pending_docs = docs.to_vec();
     let mut retries = 0u32;
     let mut backoff = config.backoff;
 
     loop {
-        let body = build_ndjson_body(&pending_docs, index_name);
+        let body = encode_ndjson(&pending.docs, header_line, pending.wire_bytes);
         match send(body).await {
             Ok(resp) => {
                 let status = resp.status();
@@ -403,7 +417,7 @@ async fn send_bulk_request_using<F, Fut>(
                     match read_bulk_receipt(resp, config.max_response_bytes).await {
                         Ok(bulk_resp) => {
                             if bulk_resp.errors {
-                                let summary = match classify_bulk_items(&bulk_resp, pending_docs.len()) {
+                                let summary = match classify_bulk_items(&bulk_resp, pending.docs.len()) {
                                     Ok(summary) => summary,
                                     Err(reason) => {
                                         tracing::warn!("ES [{}] bulk response correlation error: {}", name, reason);
@@ -419,23 +433,19 @@ async fn send_bulk_request_using<F, Fut>(
                                     "ES [{}] bulk: {}/{} items failed ({} retryable)",
                                     name,
                                     failed_count,
-                                    pending_docs.len(),
+                                    pending.docs.len(),
                                     retryable_count
                                 );
                                 if retryable_count == 0 {
                                     apply_published_health(healthy, last_flip_log, name, true, retired);
                                     return;
                                 }
-                                pending_docs = summary
-                                    .retryable_indices
-                                    .into_iter()
-                                    .map(|index| pending_docs[index])
-                                    .collect();
+                                pending.retain_retryable(&summary.retryable_indices, header_line.len() + 2);
                             } else {
                                 tracing::debug!(
                                     "ES [{}] bulk: {} items indexed successfully",
                                     name,
-                                    pending_docs.len()
+                                    pending.docs.len()
                                 );
                                 apply_published_health(healthy, last_flip_log, name, true, retired);
                                 return;
@@ -472,7 +482,7 @@ async fn send_bulk_request_using<F, Fut>(
                 "ES [{}] bulk: max retries ({}) exhausted, {} items lost",
                 name,
                 config.max_retries,
-                pending_docs.len()
+                pending.docs.len()
             );
             apply_published_health(healthy, last_flip_log, name, false, retired);
             return;
@@ -486,7 +496,7 @@ async fn send_bulk_request_using<F, Fut>(
             tracing::info!(
                 "ES [{}] bulk: shutdown signaled, aborting retry ({} items dropped)",
                 name,
-                pending_docs.len()
+                pending.docs.len()
             );
             return;
         }
@@ -502,7 +512,7 @@ async fn send_bulk_request_using<F, Fut>(
             tracing::info!(
                 "ES [{}] bulk: shutdown signaled during retry backoff ({} items dropped)",
                 name,
-                pending_docs.len()
+                pending.docs.len()
             );
             return;
         }
@@ -520,14 +530,21 @@ async fn send_bulk_request_using<F, Fut>(
 /// {"message":"log line 2"}
 /// ```
 pub fn build_ndjson_body<S: AsRef<str>>(docs: &[S], index_name: &str) -> String {
-    let mut body = String::with_capacity(docs.len() * 256);
     let header_line = ndjson_header_line(index_name);
+    let wire_bytes = docs.iter().map(|doc| header_line.len() + 2 + doc.as_ref().len()).sum();
+    encode_ndjson(docs, &header_line, wire_bytes)
+}
+
+fn encode_ndjson<S: AsRef<str>>(docs: &[S], header_line: &str, wire_bytes: usize) -> String {
+    let mut body = String::with_capacity(wire_bytes);
     for doc in docs {
-        body.push_str(&header_line);
+        body.push_str(header_line);
         body.push('\n');
         body.push_str(doc.as_ref());
         body.push('\n');
     }
+    #[cfg(test)]
+    assert_eq!(body.len(), wire_bytes);
     body
 }
 
