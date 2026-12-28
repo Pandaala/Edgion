@@ -1379,9 +1379,21 @@ wait_gateway_stable() {
   start_ts="$(date +%s)"
 
   while true; do
-    local running terminating
-    running="$(kubectl get pods -n edgion-system -l app=edgion-gateway -o json | jq '[.items[] | select(.status.phase=="Running" and .metadata.deletionTimestamp==null)] | length')"
-    terminating="$(kubectl get pods -n edgion-system -l app=edgion-gateway -o json | jq '[.items[] | select(.metadata.deletionTimestamp!=null)] | length')"
+    local counts running terminating
+    if ! counts="$(kubectl --request-timeout=10s get pods -n edgion-system -l app=edgion-gateway -o json |
+      jq -ers '
+        select(length == 1) | .[0].items | select(type == "array")
+        | reduce .[] as $pod ([0, 0];
+            if ($pod.metadata | type) != "object" then error("Invalid Pod metadata")
+            elif $pod.metadata.deletionTimestamp != null then .[1] += 1
+            elif $pod.status.phase == "Running" then .[0] += 1
+            else . end)
+        | @tsv
+      ')"; then
+      echo "Failed to read Gateway pods for stability check" >&2
+      return 1
+    fi
+    IFS=$'\t' read -r running terminating <<< "${counts}"
 
     if [[ "${running}" -ge 1 && "${terminating}" -eq 0 ]]; then
       return 0
@@ -1389,7 +1401,7 @@ wait_gateway_stable() {
 
     if (( $(date +%s) - start_ts > timeout_sec )); then
       echo "Gateway pods did not reach stable state in ${timeout_sec}s (running=${running}, terminating=${terminating})"
-      kubectl get pods -n edgion-system -l app=edgion-gateway -o wide || true
+      kubectl --request-timeout=10s get pods -n edgion-system -l app=edgion-gateway -o wide || true
       return 1
     fi
 

@@ -24,6 +24,26 @@ missing/null/non-object `data` is an infrastructure error, never an empty cache
 snapshot. This prevents an unavailable or contract-broken diagnostics handler
 from making the final residue gate pass without checking either process.
 
+## Gateway Pod stability during Kubernetes preparation
+
+`IMPROVE-TESTS-02` (confirmed and fixed) — In
+`edgion-tests/k8s/scripts/run_k8s_integration.sh`, `wait_gateway_stable` used
+to combine a running count from one list with a deletion count from another.
+A list with one running and one deleting Pod followed by an empty list could
+pass immediately. Each poll now uses one time-limited kubectl invocation and
+one checked jq projection. The same list must contain at least one Running
+Pod without a deletion timestamp and no Pod marked for deletion. A failed
+command or unreadable list fails the check. Rollout, Pod UID replacement and
+Controller synchronization remain independent checks.
+
+`bash edgion-tests/k8s/scripts/common/tests/gateway_stability_test.sh` passed
+with fake kubectl responses and a controlled clock. It checks the mixed,
+empty and stable sequence, deleting and pending Pods, read errors, retry
+spacing and the final wide listing with timeout counts. It exercises the
+actual helper, which `run_k8s_dynamic_integration_test.sh` stubs. Recheck
+when changing the list format, predicate or polling behavior. These tests
+do not establish live cluster readiness.
+
 ## Cache residue polling and report samples
 
 `IMPROVE-TESTS-01` — In `edgion-tests/src/validator/cache_residue.rs`, ordinary
