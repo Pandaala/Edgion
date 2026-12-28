@@ -11,6 +11,7 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [Allowed SAN regex search boundaries](intentional-design/allowed-san-regex-search.md)
 - [Client certificate expiry after a full handshake](intentional-design/client-certificate-expiry-on-resumption.md)
 - [Outbound SAN fallback reason ownership](intentional-design/outbound-san-fallback-reason-ownership.md)
 

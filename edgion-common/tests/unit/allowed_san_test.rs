@@ -186,6 +186,26 @@ fn ip_exact_canonical_and_mapped() {
 }
 
 #[test]
+fn regex_search_respects_operator_supplied_identity_boundaries() {
+    let prod = PresentedSan::uri("spiffe://cluster.local/ns/prod/sa/api");
+    let debug = PresentedSan::uri("spiffe://cluster.local/ns/prod/sa/api-debug");
+    let dev = PresentedSan::uri("spiffe://cluster.local/ns/dev/sa/api");
+
+    for (pattern, matches_debug, matches_dev) in [
+        (r"/sa/api", true, true),
+        (r"/sa/api$", false, true),
+        (r"^spiffe://cluster\.local/ns/prod/", true, false),
+        (r"\Aspiffe://cluster\.local/ns/prod/sa/api\z", false, false),
+    ] {
+        let allowed = [compile_regex(AllowedSanType::Uri, pattern)];
+        let matches = |san| client_sans_match_allowed(std::slice::from_ref(san), &allowed);
+        assert!(matches(&prod), "{pattern}");
+        assert_eq!(matches(&debug), matches_debug, "{pattern}");
+        assert_eq!(matches(&dev), matches_dev, "{pattern}");
+    }
+}
+
+#[test]
 fn regex_match_requires_precompile() {
     let compiled = compile_regex(AllowedSanType::Dns, r"^client[0-9]+\.example\.com$");
     assert!(client_sans_match_allowed(

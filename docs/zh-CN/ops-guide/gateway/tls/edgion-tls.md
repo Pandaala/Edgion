@@ -140,6 +140,14 @@ spec:
 和 `Contains` 的字符串比较，`true` 表示忽略 ASCII 大小写。DNS `Exact` 始终
 使用 RFC 6125 主机名匹配；IP `Exact` 比较解析后的地址。
 
+> **生产环境授权提示**　`RegularExpression` 会在每个类型匹配的客户端证书 SAN 值中搜索，
+> 不会自动添加首尾锚点。假设只允许生产环境的 `api` 服务，`/sa/api` 也会匹配
+> `/sa/api-debug`。加上结尾锚点后，`/sa/api$` 仍会匹配其他命名空间下的 `api` 服务。
+>
+> 只允许一个固定 URI 时，建议使用 `match: Exact` 和完整 URI。需要用正则限定完整身份时，
+> 可在 YAML 中写 `value: '\Aspiffe://cluster\.local/ns/prod/sa/api\z'`。
+> `\A` 和 `\z` 始终限定整个值的首尾。未启用多行模式时，也可使用 `^` 和 `$`。
+
 对于 `RegularExpression`，`ignoreCase` 使用 Unicode 简单大小写折叠设置默认
 匹配模式。内联 `(?i)` 和 `(?-i)` 标志可在各自作用域内覆盖默认值：即使
 `ignoreCase: false`，`(?i)^spiffe://cluster$` 也忽略大小写；而

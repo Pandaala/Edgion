@@ -120,7 +120,7 @@ spec:
                             enum: ["DNS", "URI", "Email", "IP", "OtherName"]
                           match:
                             type: string
-                            description: "How value is compared. Defaults to Exact."
+                            description: "How value is compared. Defaults to Exact. RegularExpression searches within each SAN value of the selected type. Anchor both ends to require a full match."
                             enum: ["Exact", "Prefix", "Suffix", "Contains", "RegularExpression"]
                             default: Exact
                           value:

@@ -142,6 +142,16 @@ When `minTlsVersion` is unset, the EGC minimum applies; if both are absent, the 
 and `Contains` string comparisons, `true` ignores ASCII case. DNS `Exact` always
 uses RFC 6125 hostname matching; IP `Exact` compares parsed addresses.
 
+> **Production authorization warning** — `RegularExpression` searches within each
+> client certificate SAN of the selected type. Edgion adds no anchors. If you
+> intend to allow only the production `api` service, `/sa/api` also matches
+> `/sa/api-debug`. Even `/sa/api$` matches the `api` service in other namespaces.
+>
+> For one fixed URI, use `match: Exact` with the complete URI. To match the
+> entire identity with a regex, use `value: '\Aspiffe://cluster\.local/ns/prod/sa/api\z'`
+> in YAML. The `\A` and `\z` anchors always mark the ends of the entire value.
+> You can also use `^` and `$` when multiline mode is off.
+
 For `RegularExpression`, `ignoreCase` sets the default case mode using Unicode
 simple case folding. Inline `(?i)` and `(?-i)` flags override it within their
 scope: `(?i)^spiffe://cluster$` is case-insensitive even with `ignoreCase: false`,

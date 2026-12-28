@@ -93,6 +93,11 @@ spec:
 | `allowedSans` | `Vec<AllowedSan>?` | — | Typed SAN allowlist (`type` + `value`, optional `match` / `ignoreCase` / `oid`). Omit or empty = no SAN constraint. |
 | `allowedCns` | `Vec<String>?` | — | Common Name allowlist |
 
+`allowedSans[].match` defaults to `Exact`. `RegularExpression` searches within
+individual SAN values of the selected type and, for `OtherName`, matching OID.
+There are no implicit anchors. Use `Exact` for a fixed URI or `\A(?:...)\z`
+for a full regex match. A suffix such as `/sa/api$` spans namespaces.
+
 `allowedSans[].ignoreCase` defaults to `false`. String comparisons use ASCII
 case folding when enabled. For `RegularExpression`, it sets the regex engine's
 default case mode (Unicode simple case folding); inline `(?i)` and `(?-i)` flags
