@@ -11,6 +11,7 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [Configuration center deployment choices](intentional-design/config-center-deployment-choices.md)
 - [Kubernetes HA modes and configuration publication](intentional-design/kubernetes-ha-modes.md)
 - [Local cache readiness deadline and ConfigSync publication](intentional-design/local-cache-readiness-deadline.md)
 - [Non-Kubernetes runtime events start after initialization](intentional-design/non-kubernetes-pre-init-runtime-events-unsupported.md)

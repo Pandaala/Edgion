@@ -66,7 +66,7 @@ The differences are only at the two ends:
 | Status persistence | `.status` file (YAML) | K8s API `PATCH /status` (JSON Merge Patch) | `{prefix}/status/{kind}/{namespace}/{name}` keys (YAML; leadership-gated writes) |
 | Leader election | None (single instance) | Lease-based distributed election | etcd `v3election` + self-managed lease keepalive (active-passive) |
 | 410 Gone handling | N/A | Watcher obtains a fresh source LIST; commit its complete snapshot and resync source keys through the existing worker | N/A |
-| Concurrent-write constraint | Single process; check-then-write is non-atomic | K8s API Server provides atomicity | **Single active writer, guaranteed by leader election**; check-then-write is non-atomic, but active-passive HA (etcd `v3election` + a pre-write leadership gate) ensures exactly one leader writes at a time. The single-writer assumption is now enforced by leader election, not by operator discipline |
+| Concurrent-write constraint | Single process with striped update locks keyed by resource | K8s API Server provides atomicity | `create_one` atomically checks key absence and `update_one_if_version` compares the resource key's `mod_revision` in the write transaction. Leadership is checked locally beforehand, so [an in-flight write can outlive its lease](../../../04-review/concurrency/intentional-design/etcd-leadership-gate-not-fenced-at-txn.md). |
 
 The middle layers (Workqueue, ResourceProcessor, ProcessorHandler, ServerCache, reference managers, etc.) are fully reused.
 
