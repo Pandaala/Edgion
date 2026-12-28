@@ -12,6 +12,7 @@ before applying a decision to current code.
 ## Intentional design
 
 - [ACME service.rs Shape — Audited Tradeoff](intentional-design/acme-service-shape.md)
+- [Certificate renewal scheduling scope](intentional-design/renewal-scheduling-scope.md)
 
 ## Regression guards
 

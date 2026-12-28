@@ -132,8 +132,8 @@ interval falls back to five minutes. Reject malformed or expired leaves
 before writing the Secret and route them through the issuance failure budget.
 If scheduler checkpoint cleanup outlasts a valid leaf's renewal deadline,
 recheck immediately. Ready checks that are due also proceed immediately.
-Revisit when adding
-[CA-directed renewal](../../../../tasks/todo/acme-renewal-information.md)
+Revisit when changing the
+[scope of CA-directed renewal](../intentional-design/renewal-scheduling-scope.md)
 or changing lifecycle status ownership or the CRD defaults.
 
 The original `ctrl-svc-04` verification passed 74 Controller and 20 resources
