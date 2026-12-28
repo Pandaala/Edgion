@@ -10,6 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::common::{parse_byte_size, Condition, ParentReference, RefDenied};
+use super::edgion_plugins::ForwardAuthConfig;
 use crate::ListenerKey;
 
 /// HTTPRoute defines HTTP rules for mapping requests to backends
@@ -738,7 +739,7 @@ pub struct HTTPRouteFilter {
 #[derive(Serialize, Clone, Debug, JsonSchema)]
 #[serde(untagged)]
 pub enum HTTPRouteExternalAuth {
-    Edgion(Box<crate::resources::edgion_plugins::ForwardAuthConfig>),
+    Edgion(Box<ForwardAuthConfig>),
     Upstream(serde_json::Value),
 }
 
@@ -755,7 +756,7 @@ impl<'de> Deserialize<'de> for HTTPRouteExternalAuth {
         }) {
             return Ok(Self::Upstream(value));
         }
-        match serde_json::from_value(value.clone()) {
+        match ForwardAuthConfig::deserialize(&value) {
             Ok(config) => Ok(Self::Edgion(Box::new(config))),
             Err(_) => Ok(Self::Upstream(value)),
         }
@@ -772,7 +773,7 @@ impl HTTPRouteExternalAuth {
         }
     }
 
-    pub fn edgion_config(&self) -> Option<&crate::resources::edgion_plugins::ForwardAuthConfig> {
+    pub fn edgion_config(&self) -> Option<&ForwardAuthConfig> {
         match self {
             Self::Edgion(config) => Some(config.as_ref()),
             Self::Upstream(_) => None,

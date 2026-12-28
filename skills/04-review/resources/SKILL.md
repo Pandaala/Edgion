@@ -28,6 +28,7 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [HTTPRoute ExternalAuth format selection and raw fallback](regression-guards/httproute-external-auth-decoding.md)
 - [Core API group defaults and custom reference aliases](regression-guards/core-group-reference-defaults.md)
 - [Plugin alias coverage on concrete stage entries](regression-guards/plugin-stage-entry-coverage.md)
 - [Async response plugin body admission](regression-guards/async-response-body-admission.md)
