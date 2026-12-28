@@ -23,8 +23,9 @@ keeps the following limits without charging estimated heap peaks on each call.
   drops. No response callback waits for another exchange to release scratch.
 
 Concurrent parser and conversion allocations can add up. BodyStorage accounts
-for its own payloads and captures only. The [overload proposal](../../../../tasks/todo/gateway-overload-manager.md)
-covers process pressure separately. Revisit peak estimates when changing
+for its own payloads and captures only. The project deferred
+[memory-pressure shedding](../../listeners/intentional-design/http-request-concurrency.md#memory-pressure).
+Revisit peak estimates when changing
 dependencies, shape limits, batching or retained ownership.
 
 Exercise concurrent RPC plans and storage refusal in

@@ -20,5 +20,14 @@ concurrency threshold at which it would protect the Gateway.
 
 Reconsider if an operator needs a shared per-instance request budget or a
 representative load test identifies a concurrency threshold that justifies
-rejecting requests across routes. [Memory-pressure shedding](../../../../tasks/todo/gateway-overload-manager.md)
-remains a separate proposal.
+rejecting requests across routes.
+
+## Memory pressure
+
+The project deferred the separate arch-02 proposal to shed new HTTP and gRPC
+requests under memory pressure. The [request filter](../../../../edgion-gateway/src/routes/http/proxy_http/pg_request_filter.rs)
+does not check overall memory usage before routing. Memory demand can grow on
+existing connections even within [plugin budgets](../../plugin-runtime/regression-guards/plugin-working-memory.md).
+The review identified no measured OOM incident or validated shedding threshold.
+Revisit when representative mixed-load measurements can show whether rejecting
+new requests protects in-flight work and when admission can safely resume.

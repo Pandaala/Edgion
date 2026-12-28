@@ -261,7 +261,7 @@ Re-evaluate when Pingora changes accept ownership, stream wrapping, or the
 
 - arch-02: the Pingora fork (historically `f516659`, now `9eb88ed1`) attaches the connection permit
   to the accepted stream. The project [declined a fixed HTTP request ceiling](../intentional-design/http-request-concurrency.md).
-  [Memory-pressure shedding](../../../../tasks/todo/gateway-overload-manager.md) remains open.
+  It deferred [memory-pressure shedding](../intentional-design/http-request-concurrency.md#memory-pressure).
 - gw-plugrt-05 / `per-source-ip-concurrent-connection-limit`: the original
   missing-close-callback premise overlooked the fork's permit. Aggregate caps
   still allowed one slow source to occupy all slots. The optional listener
