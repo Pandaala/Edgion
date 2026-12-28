@@ -24,6 +24,36 @@ missing/null/non-object `data` is an infrastructure error, never an empty cache
 snapshot. This prevents an unavailable or contract-broken diagnostics handler
 from making the final residue gate pass without checking either process.
 
+## Policy ancestor status convergence
+
+`IMPROVE-TESTS-03` (confirmed and fixed) — The four serial cases in
+`edgion-tests/src/client/suites/status/edgion_backend_traffic_policy.rs`
+formerly waited one second each and read once. A Route or Service dependency
+can settle later. Each case now uses `helpers::wait_resource_status` with
+the BackendTLS suite's 15-second polling budget inside the 30-second case
+timeout. The first read is immediate. Retry incomplete responses and fetch
+errors, and report the expectation and last status or error on exhaustion.
+The helper checks time after a read, so the polling budget is not a hard
+deadline for an in-flight request.
+
+Each predicate must hold in one response. The shared winner needs exactly
+Gateways A and B, both Accepted=True/Accepted and ResolvedRefs=True. The
+stamp check needs a nonempty list with a controller name and Gateway kind
+on every entry. The contender must be accepted on A and rejected as
+Conflicted on B. The B-only winner needs exactly B and its acceptance.
+These static fixtures do not test multi-controller selection or prove
+continued stability after the first match.
+
+`cargo test -p edgion-tests --lib suites::status::edgion_backend_traffic_policy`
+passed four predicate tests covering missing and partial status, exact
+membership, stamps and conflict reasons. Separately, the rebuilt client
+passed all four `Status/EdgionBackendTrafficPolicy` cases locally with
+`--no-prepare` and against an existing Kind Controller via port forwarding.
+Scripted Admin responses verified immediate readiness, recovery after a 503
+and partial status, and deadline diagnostics for alternating incompatible
+observations, missing status and persistent 503s. These checks do not bound
+live convergence time. Recheck when fixtures, projection or polling change.
+
 ## Gateway Pod stability during Kubernetes preparation
 
 `IMPROVE-TESTS-02` (confirmed and fixed) — In

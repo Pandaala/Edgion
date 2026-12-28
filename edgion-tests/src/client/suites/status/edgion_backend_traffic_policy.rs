@@ -25,286 +25,88 @@ pub struct EbtpAncestorStatusTestSuite;
 
 const POLICY_NAMESPACE: &str = "edgion-test";
 
-/// (status, reason) of condition `ctype` on the ancestor whose
-/// ancestorRef.name == `gw_name`; None if the ancestor or condition is absent.
-fn ancestor_condition(policy: &Value, gw_name: &str, ctype: &str) -> Option<(String, String)> {
-    policy["status"]["ancestors"].as_array()?.iter().find_map(|a| {
-        if a["ancestorRef"]["name"].as_str() != Some(gw_name) {
-            return None;
-        }
-        a["conditions"].as_array()?.iter().find_map(|c| {
-            (c["type"].as_str() == Some(ctype)).then(|| {
-                (
-                    c["status"].as_str().unwrap_or_default().to_string(),
-                    c["reason"].as_str().unwrap_or_default().to_string(),
-                )
-            })
-        })
-    })
-}
+const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
+const GW_A: &str = "ebtp-anc-gw-a";
+const GW_B: &str = "ebtp-anc-gw-b";
 
-fn ancestor_names(policy: &Value) -> Vec<String> {
+fn ancestors(policy: &Value) -> &[Value] {
     policy["status"]["ancestors"]
         .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x["ancestorRef"]["name"].as_str().map(str::to_string))
-                .collect()
-        })
+        .map(Vec::as_slice)
         .unwrap_or_default()
 }
 
-impl EbtpAncestorStatusTestSuite {
-    fn winner_reports_two_ancestors() -> TestCase {
-        TestCase::new(
-            "winner_reports_two_ancestors",
-            "ebtp-anc-a-win-multi (sole owner of svc-multi) should report both ancestor Gateways as Accepted=True/ResolvedRefs=True",
-            |ctx: TestContext| {
-                Box::pin(async move {
-                    let start = Instant::now();
-                    tokio::time::sleep(Duration::from_millis(1000)).await;
+fn condition<'a>(policy: &'a Value, gateway: &str, kind: &str) -> Option<&'a Value> {
+    ancestors(policy).iter().find_map(|ancestor| {
+        if ancestor["ancestorRef"]["name"] != gateway {
+            return None;
+        }
+        ancestor["conditions"].as_array()?.iter().find(|c| c["type"] == kind)
+    })
+}
 
-                    match helpers::fetch_resource_status(
-                        &ctx,
-                        "EdgionBackendTrafficPolicy",
-                        POLICY_NAMESPACE,
-                        "ebtp-anc-a-win-multi",
-                    )
-                    .await
-                    {
-                        Ok(policy) => {
-                            let mut names = ancestor_names(&policy);
-                            names.sort();
-                            if names != vec!["ebtp-anc-gw-a".to_string(), "ebtp-anc-gw-b".to_string()] {
-                                return TestResult::failed(
-                                    start.elapsed(),
-                                    format!(
-                                        "Expected ancestors [ebtp-anc-gw-a, ebtp-anc-gw-b], got: {}. Full status: {}",
-                                        names.join(", "),
-                                        serde_json::to_string_pretty(&policy["status"]).unwrap_or_default()
-                                    ),
-                                );
-                            }
+fn accepted(policy: &Value, gateway: &str, status: &str, reason: &str) -> bool {
+    condition(policy, gateway, "Accepted").is_some_and(|c| c["status"] == status && c["reason"] == reason)
+}
 
-                            for gw in ["ebtp-anc-gw-a", "ebtp-anc-gw-b"] {
-                                let accepted = ancestor_condition(&policy, gw, "Accepted");
-                                if accepted != Some(("True".to_string(), "Accepted".to_string())) {
-                                    return TestResult::failed(
-                                        start.elapsed(),
-                                        format!(
-                                            "Expected Accepted=(True, Accepted) on {}, got: {:?}. Full status: {}",
-                                            gw,
-                                            accepted,
-                                            serde_json::to_string_pretty(&policy["status"]).unwrap_or_default()
-                                        ),
-                                    );
-                                }
-                                let resolved = ancestor_condition(&policy, gw, "ResolvedRefs");
-                                match &resolved {
-                                    Some((status, _)) if status == "True" => {}
-                                    _ => {
-                                        return TestResult::failed(
-                                            start.elapsed(),
-                                            format!(
-                                                "Expected ResolvedRefs=True on {}, got: {:?}. Full status: {}",
-                                                gw,
-                                                resolved,
-                                                serde_json::to_string_pretty(&policy["status"]).unwrap_or_default()
-                                            ),
-                                        );
-                                    }
-                                }
-                            }
+fn both_gateways_ready(policy: &Value) -> bool {
+    ancestors(policy).len() == 2
+        && [GW_A, GW_B].iter().all(|gateway| {
+            accepted(policy, gateway, "True", "Accepted")
+                && condition(policy, gateway, "ResolvedRefs").is_some_and(|c| c["status"] == "True")
+        })
+}
 
-                            TestResult::passed_with_message(
-                                start.elapsed(),
-                                "Both ancestors Accepted=True/ResolvedRefs=True as expected".to_string(),
-                            )
-                        }
-                        Err(e) => TestResult::failed(start.elapsed(), e),
-                    }
-                })
-            },
-        )
-    }
+fn all_ancestors_stamped(policy: &Value) -> bool {
+    let entries = ancestors(policy);
+    !entries.is_empty()
+        && entries.iter().all(|entry| {
+            entry["controllerName"].as_str().is_some_and(|name| !name.is_empty())
+                && entry["ancestorRef"]["kind"] == "Gateway"
+        })
+}
 
-    fn every_ancestor_stamped_with_controller_name() -> TestCase {
-        TestCase::new(
-            "every_ancestor_stamped_with_controller_name",
-            "Every ancestor entry on ebtp-anc-a-win-multi should carry a non-empty controllerName and ancestorRef.kind=Gateway",
-            |ctx: TestContext| {
-                Box::pin(async move {
-                    let start = Instant::now();
-                    tokio::time::sleep(Duration::from_millis(1000)).await;
+fn only_b_conflicted(policy: &Value) -> bool {
+    accepted(policy, GW_A, "True", "Accepted") && accepted(policy, GW_B, "False", "Conflicted")
+}
 
-                    match helpers::fetch_resource_status(
-                        &ctx,
-                        "EdgionBackendTrafficPolicy",
-                        POLICY_NAMESPACE,
-                        "ebtp-anc-a-win-multi",
-                    )
-                    .await
-                    {
-                        Ok(policy) => {
-                            let ancestors = match policy["status"]["ancestors"].as_array() {
-                                Some(a) if !a.is_empty() => a,
-                                _ => {
-                                    return TestResult::failed(
-                                        start.elapsed(),
-                                        format!(
-                                            "Expected non-empty status.ancestors, got status: {}",
-                                            serde_json::to_string_pretty(&policy["status"]).unwrap_or_default()
-                                        ),
-                                    );
-                                }
-                            };
+fn only_b_accepted(policy: &Value) -> bool {
+    ancestors(policy).len() == 1 && accepted(policy, GW_B, "True", "Accepted")
+}
 
-                            for (i, a) in ancestors.iter().enumerate() {
-                                let controller_name = a["controllerName"].as_str().unwrap_or_default();
-                                if controller_name.is_empty() {
-                                    return TestResult::failed(
-                                        start.elapsed(),
-                                        format!(
-                                            "ancestors[{}].controllerName is empty. Full status: {}",
-                                            i,
-                                            serde_json::to_string_pretty(&policy["status"]).unwrap_or_default()
-                                        ),
-                                    );
-                                }
-                                let kind = a["ancestorRef"]["kind"].as_str().unwrap_or_default();
-                                if kind != "Gateway" {
-                                    return TestResult::failed(
-                                        start.elapsed(),
-                                        format!(
-                                            "ancestors[{}].ancestorRef.kind = {:?}, expected \"Gateway\". Full status: {}",
-                                            i,
-                                            kind,
-                                            serde_json::to_string_pretty(&policy["status"]).unwrap_or_default()
-                                        ),
-                                    );
-                                }
-                            }
-
-                            TestResult::passed_with_message(
-                                start.elapsed(),
-                                format!(
-                                    "All {} ancestor(s) stamped with a non-empty controllerName and kind=Gateway",
-                                    ancestors.len()
-                                ),
-                            )
-                        }
-                        Err(e) => TestResult::failed(start.elapsed(), e),
-                    }
-                })
-            },
-        )
-    }
-
-    fn loser_conflicted_on_affected_ancestor_only() -> TestCase {
-        TestCase::new(
-            "loser_conflicted_on_affected_ancestor_only",
-            "ebtp-anc-z-loser should be Accepted=True on gw-a (sole owner of svc-a-only) and Accepted=False/Conflicted on gw-b (lost svc-b-only to ebtp-anc-b-win-bonly)",
-            |ctx: TestContext| {
-                Box::pin(async move {
-                    let start = Instant::now();
-                    tokio::time::sleep(Duration::from_millis(1000)).await;
-
-                    match helpers::fetch_resource_status(
-                        &ctx,
-                        "EdgionBackendTrafficPolicy",
-                        POLICY_NAMESPACE,
-                        "ebtp-anc-z-loser",
-                    )
-                    .await
-                    {
-                        Ok(policy) => {
-                            let on_a = ancestor_condition(&policy, "ebtp-anc-gw-a", "Accepted");
-                            if on_a != Some(("True".to_string(), "Accepted".to_string())) {
-                                return TestResult::failed(
-                                    start.elapsed(),
-                                    format!(
-                                        "Expected Accepted=(True, Accepted) on ebtp-anc-gw-a, got: {:?}. Full status: {}",
-                                        on_a,
-                                        serde_json::to_string_pretty(&policy["status"]).unwrap_or_default()
-                                    ),
-                                );
-                            }
-                            let on_b = ancestor_condition(&policy, "ebtp-anc-gw-b", "Accepted");
-                            if on_b != Some(("False".to_string(), "Conflicted".to_string())) {
-                                return TestResult::failed(
-                                    start.elapsed(),
-                                    format!(
-                                        "Expected Accepted=(False, Conflicted) on ebtp-anc-gw-b, got: {:?}. Full status: {}",
-                                        on_b,
-                                        serde_json::to_string_pretty(&policy["status"]).unwrap_or_default()
-                                    ),
-                                );
-                            }
-
-                            TestResult::passed_with_message(
-                                start.elapsed(),
-                                "gw-a Accepted=True, gw-b Accepted=False/Conflicted as expected".to_string(),
-                            )
-                        }
-                        Err(e) => TestResult::failed(start.elapsed(), e),
-                    }
-                })
-            },
-        )
-    }
-
-    fn single_gateway_winner_has_one_ancestor() -> TestCase {
-        TestCase::new(
-            "single_gateway_winner_has_one_ancestor",
-            "ebtp-anc-b-win-bonly should report exactly one ancestor (gw-b), Accepted=True",
-            |ctx: TestContext| {
-                Box::pin(async move {
-                    let start = Instant::now();
-                    tokio::time::sleep(Duration::from_millis(1000)).await;
-
-                    match helpers::fetch_resource_status(
-                        &ctx,
-                        "EdgionBackendTrafficPolicy",
-                        POLICY_NAMESPACE,
-                        "ebtp-anc-b-win-bonly",
-                    )
-                    .await
-                    {
-                        Ok(policy) => {
-                            let names = ancestor_names(&policy);
-                            if names != vec!["ebtp-anc-gw-b".to_string()] {
-                                return TestResult::failed(
-                                    start.elapsed(),
-                                    format!(
-                                        "Expected ancestors [ebtp-anc-gw-b], got: {:?}. Full status: {}",
-                                        names,
-                                        serde_json::to_string_pretty(&policy["status"]).unwrap_or_default()
-                                    ),
-                                );
-                            }
-                            let accepted = ancestor_condition(&policy, "ebtp-anc-gw-b", "Accepted");
-                            if accepted != Some(("True".to_string(), "Accepted".to_string())) {
-                                return TestResult::failed(
-                                    start.elapsed(),
-                                    format!(
-                                        "Expected Accepted=(True, Accepted) on ebtp-anc-gw-b, got: {:?}. Full status: {}",
-                                        accepted,
-                                        serde_json::to_string_pretty(&policy["status"]).unwrap_or_default()
-                                    ),
-                                );
-                            }
-
-                            TestResult::passed_with_message(
-                                start.elapsed(),
-                                "Single ancestor gw-b, Accepted=True as expected".to_string(),
-                            )
-                        }
-                        Err(e) => TestResult::failed(start.elapsed(), e),
-                    }
-                })
-            },
-        )
-    }
+// The Controller may publish partial ancestry while Route and Service dependencies settle.
+// Check the entire case against one response on every attempt.
+fn policy_case(
+    name: &'static str,
+    policy: &'static str,
+    expected: &'static str,
+    accept: fn(&Value) -> bool,
+) -> TestCase {
+    TestCase::new(
+        name,
+        format!("{policy} should report {expected}"),
+        move |ctx: TestContext| {
+            Box::pin(async move {
+                let start = Instant::now();
+                match helpers::wait_resource_status(
+                    &ctx,
+                    "EdgionBackendTrafficPolicy",
+                    POLICY_NAMESPACE,
+                    policy,
+                    STATUS_TIMEOUT,
+                    accept,
+                )
+                .await
+                {
+                    Ok(_) => TestResult::passed_with_message(start.elapsed(), format!("{policy}: {expected}")),
+                    Err(last) => TestResult::failed(
+                        start.elapsed(),
+                        format!("{policy}: expected {expected} within {STATUS_TIMEOUT:?}, last observation: {last}"),
+                    ),
+                }
+            })
+        },
+    )
 }
 
 #[async_trait]
@@ -315,10 +117,107 @@ impl TestSuite for EbtpAncestorStatusTestSuite {
 
     fn test_cases(&self) -> Vec<TestCase> {
         vec![
-            Self::winner_reports_two_ancestors(),
-            Self::every_ancestor_stamped_with_controller_name(),
-            Self::loser_conflicted_on_affected_ancestor_only(),
-            Self::single_gateway_winner_has_one_ancestor(),
+            policy_case(
+                "winner_reports_two_ancestors",
+                "ebtp-anc-a-win-multi",
+                "exactly ebtp-anc-gw-a and ebtp-anc-gw-b, each Accepted=True/Accepted and ResolvedRefs=True",
+                both_gateways_ready,
+            ),
+            policy_case(
+                "every_ancestor_stamped_with_controller_name",
+                "ebtp-anc-a-win-multi",
+                "nonempty ancestors, each with a nonempty controllerName and ancestorRef.kind=Gateway",
+                all_ancestors_stamped,
+            ),
+            policy_case(
+                "loser_conflicted_on_affected_ancestor_only",
+                "ebtp-anc-z-loser",
+                "Accepted=True/Accepted on ebtp-anc-gw-a and Accepted=False/Conflicted on ebtp-anc-gw-b",
+                only_b_conflicted,
+            ),
+            policy_case(
+                "single_gateway_winner_has_one_ancestor",
+                "ebtp-anc-b-win-bonly",
+                "only ebtp-anc-gw-b with Accepted=True/Accepted",
+                only_b_accepted,
+            ),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn winner(gateway: &str) -> Value {
+        json!({
+            "ancestorRef": {"name": gateway, "kind": "Gateway"},
+            "controllerName": "edgion.io/gateway-controller",
+            "conditions": [
+                {"type": "Accepted", "status": "True", "reason": "Accepted"},
+                {"type": "ResolvedRefs", "status": "True"}
+            ]
+        })
+    }
+
+    #[test]
+    fn winner_needs_both_exact_gateways_and_all_conditions_in_one_response() {
+        let ready = json!({"status": {"ancestors": [winner(GW_B), winner(GW_A)]}});
+        assert!(both_gateways_ready(&ready));
+        for index in 0..2 {
+            for field in ["status", "reason"] {
+                let mut wrong = ready.clone();
+                wrong["status"]["ancestors"][index]["conditions"][0][field] = json!("Unknown");
+                assert!(!both_gateways_ready(&wrong));
+            }
+            let mut partial = ready.clone();
+            partial["status"]["ancestors"][index]["conditions"][1]["status"] = json!("False");
+            assert!(!both_gateways_ready(&partial));
+        }
+        for entries in [
+            vec![winner(GW_A)],
+            vec![winner(GW_A), winner(GW_A)],
+            vec![winner(GW_B), winner("other")],
+            vec![winner(GW_B), winner(GW_A), winner("other")],
+        ] {
+            assert!(!both_gateways_ready(&json!({"status": {"ancestors": entries}})));
+        }
+    }
+
+    #[test]
+    fn absent_status_or_empty_ancestors_never_pass() {
+        for policy in [json!({}), json!({"status": {"ancestors": []}})] {
+            assert!(!both_gateways_ready(&policy));
+            assert!(!all_ancestors_stamped(&policy));
+            assert!(!only_b_conflicted(&policy));
+            assert!(!only_b_accepted(&policy));
+        }
+    }
+
+    #[test]
+    fn every_entry_needs_a_controller_and_gateway_kind() {
+        let mut policy = json!({"status": {"ancestors": [winner(GW_A), winner(GW_B)]}});
+        assert!(all_ancestors_stamped(&policy));
+        policy["status"]["ancestors"][1]["controllerName"] = json!("");
+        assert!(!all_ancestors_stamped(&policy));
+        policy["status"]["ancestors"][1] = winner(GW_B);
+        policy["status"]["ancestors"][0]["ancestorRef"]["kind"] = json!("Service");
+        assert!(!all_ancestors_stamped(&policy));
+    }
+
+    #[test]
+    fn conflict_is_specific_to_b_and_the_single_winner_is_exact() {
+        let mut policy = json!({"status": {"ancestors": [winner(GW_A), winner(GW_B)]}});
+        assert!(!only_b_accepted(&policy));
+        assert!(!only_b_conflicted(&policy));
+        policy["status"]["ancestors"][1]["conditions"][0]["status"] = json!("False");
+        assert!(!only_b_conflicted(&policy));
+        policy["status"]["ancestors"][1]["conditions"][0]["reason"] = json!("Conflicted");
+        assert!(only_b_conflicted(&policy));
+        policy["status"]["ancestors"][0]["conditions"] = json!([]);
+        assert!(!only_b_conflicted(&policy));
+        assert!(!only_b_accepted(&json!({"status": {"ancestors": [winner(GW_A)]}})));
+        assert!(only_b_accepted(&json!({"status": {"ancestors": [winner(GW_B)]}})));
     }
 }
