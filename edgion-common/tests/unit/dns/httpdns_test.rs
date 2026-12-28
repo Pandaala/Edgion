@@ -13,6 +13,40 @@ impl HttpDnsFetcher for TypedFetcher {
 }
 
 #[tokio::test]
+async fn typed_answers_preserve_canonical_order_for_each_policy() {
+    let cfg = generic(
+        "https://dns.test/?host={domain}&type={recordType}",
+        HttpDnsResponseFormat::default(),
+    );
+    let fetcher = TypedFetcher {
+        v4: r#"{"ips":["::ffff:192.0.2.2","192.0.2.1","192.0.2.2"]}"#,
+        v6: r#"{"ips":["2001:db8::2","2001:db8::1","2001:db8::2"]}"#,
+    };
+    let expected = ["192.0.2.2", "192.0.2.1", "2001:db8::2", "2001:db8::1"].map(|ip| ip.parse::<IpAddr>().unwrap());
+    for (family, addrs) in [
+        (DnsLookupFamily::Ipv4Only, &expected[..2]),
+        (DnsLookupFamily::Ipv6Only, &expected[2..]),
+        (DnsLookupFamily::All, &expected[..]),
+    ] {
+        let answer = resolve_http_dns_with(&fetcher, &cfg, "backend.test", DnsQueryPolicy::Family(family))
+            .await
+            .unwrap();
+        assert_eq!(answer.addrs, addrs, "{family:?}");
+    }
+}
+
+#[tokio::test]
+async fn combined_answer_still_filters_by_requested_family() {
+    let cfg = generic("https://dns.test/{domain}", HttpDnsResponseFormat::default());
+    let fetcher = FixedBodyFetcher(r#"{"ips":["192.0.2.1","2001:db8::1"]}"#);
+    let policy = DnsQueryPolicy::Family(DnsLookupFamily::Ipv6Only);
+    let answer = resolve_http_dns_with(&fetcher, &cfg, "backend.test", policy)
+        .await
+        .unwrap();
+    assert_eq!(answer.addrs, vec!["2001:db8::1".parse::<IpAddr>().unwrap()]);
+}
+
+#[tokio::test]
 async fn complete_dual_answer_distinguishes_empty_from_failed_family() {
     let cfg = generic(
         "https://dns.test/?host={domain}&type={recordType}",
@@ -32,15 +66,16 @@ async fn complete_dual_answer_distinguishes_empty_from_failed_family() {
     );
     for v6 in [
         r#"{"ips":["bad"]}"#,
+        r#"{"ips":["2001:db8::1","bad"]}"#,
+        r#"{"ips":["2001:db8::1","::ffff:192.0.2.1"]}"#,
         "{}",
         r#"{"ips":["192.0.2.2"]}"#,
         r#"{"ips":[null]}"#,
     ] {
-        assert!(
-            resolve_http_dns_with(&TypedFetcher { v6, ..fetcher }, &cfg, "backend.test", policy)
-                .await
-                .is_err()
-        );
+        assert!(matches!(
+            resolve_http_dns_with(&TypedFetcher { v6, ..fetcher }, &cfg, "backend.test", policy).await,
+            Err(DnsError::Parse(_))
+        ));
     }
     let both = TypedFetcher {
         v4: r#"{"ips":[]}"#,
@@ -664,14 +699,16 @@ async fn complete_query_rejects_merged_overflow_and_overflow_before_family_filte
     )
     .await
     .is_err());
-    struct MergedOverflow;
+    struct MergedAnswer {
+        v6_count: usize,
+    }
     #[async_trait::async_trait]
-    impl HttpDnsFetcher for MergedOverflow {
+    impl HttpDnsFetcher for MergedAnswer {
         async fn get(&self, url: &str) -> Result<String, DnsError> {
             let ips: Vec<String> = if url.ends_with("=A") {
                 (1..=128).map(|i| format!("192.0.2.{i}")).collect()
             } else {
-                (1..=129).map(|i| format!("2001:db8::{i:x}")).collect()
+                (1..=self.v6_count).map(|i| format!("2001:db8::{i:x}")).collect()
             };
             Ok(serde_json::json!({"ips":ips}).to_string())
         }
@@ -680,14 +717,17 @@ async fn complete_query_rejects_merged_overflow_and_overflow_before_family_filte
         "https://dns.test/{domain}?type={recordType}",
         HttpDnsResponseFormat::default(),
     );
-    assert!(resolve_http_dns_with(
-        &MergedOverflow,
-        &typed,
-        "backend.test",
-        DnsQueryPolicy::Family(DnsLookupFamily::All)
-    )
-    .await
-    .is_err());
+    let all = DnsQueryPolicy::Family(DnsLookupFamily::All);
+    let answer = resolve_http_dns_with(&MergedAnswer { v6_count: 128 }, &typed, "backend.test", all)
+        .await
+        .unwrap();
+    assert_eq!(answer.addrs.len(), 256);
+    assert_eq!(answer.addrs[127], "192.0.2.128".parse::<IpAddr>().unwrap());
+    assert_eq!(answer.addrs[128], "2001:db8::1".parse::<IpAddr>().unwrap());
+    assert_eq!(
+        resolve_http_dns_with(&MergedAnswer { v6_count: 129 }, &typed, "backend.test", all).await,
+        Err(DnsError::Parse("DNS address limit exceeded".into()))
+    );
 }
 
 #[test]
@@ -735,6 +775,7 @@ async fn typed_answer_ttl_is_the_minimum_over_families_with_addresses() {
         ),
         // An empty family does not shorten the answer lifetime.
         (r#"{"ips":["192.0.2.1"],"ttl":60}"#, r#"{"ips":[],"ttl":1}"#, secs(60)),
+        (r#"{"ips":[],"ttl":1}"#, r#"{"ips":["2001:db8::1"],"ttl":60}"#, secs(60)),
         // A family without a TTL does not erase the other family's TTL.
         (
             r#"{"ips":["192.0.2.1"],"ttl":60}"#,

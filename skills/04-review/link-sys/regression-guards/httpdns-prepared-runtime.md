@@ -212,3 +212,25 @@ tests and HTTPDNS/Standard transport 18 tests passed during initial implementati
 including NODATA versus SERVFAIL and shared primary deadline. Further tests and
 full integration validation are separate gates; historical results elsewhere on
 this page are not evidence for the new family contract.
+
+### Merging validated typed answers
+
+`IMPROVE-COMMON-02` (confirmed, fixed) removed a repeated linear search per
+address and a final hash-set pass in `resolve_http_dns_prepared`. In
+`edgion-common/src/dns/httpdns.rs`, `parse_complete` canonicalizes and deduplicates
+each response. The subsequent family check rejects even an IPv4-mapped IPv6
+address in an AAAA response. With at most one query per family, the validated
+lists are disjoint. The merge checks the combined 256-address limit before
+extending the first nonempty vector in query order. Only nonempty responses
+contribute to the minimum reported TTL. The final empty-answer check still
+applies. Combined and preset responses still need `DnsQueryPolicy::select`.
+
+Verification for this change passed 52 tests with
+`cargo test -p edgion-common --lib httpdns` and the `httpdns_fetcher` test
+`httpdns_typed_requests_share_primary_deadline`. Coverage includes single and
+dual-family order, canonical duplicates, malformed later entries, empty families,
+TTL, 256/257 merged addresses and combined-response filtering. This does not
+measure latency or change the parser's own deduplication cost. Revisit if a
+family can be queried twice or canonicalization, family validation or the
+[address-family policy](../../../01-architecture/00-common/05-unification-points.md#backend-dns-address-family-policy)
+changes.

@@ -403,26 +403,28 @@ pub(super) async fn resolve_http_dns_prepared<F: HttpDnsFetcher + ?Sized>(
                         "typed DNS response contains the wrong address family".into(),
                     ));
                 }
-                // An empty family answer does not bound the lifetime of the other family.
-                if !parsed.addrs.is_empty() {
-                    ttl = min_ttl(ttl, parsed.ttl);
-                }
-                for ip in parsed.addrs {
-                    if !addresses.contains(&ip) {
-                        addresses.push(ip);
-                    }
-                }
-                if addresses.len() > MAX_HTTP_DNS_ADDRS {
+                if addresses.len() + parsed.addrs.len() > MAX_HTTP_DNS_ADDRS {
                     return Err(DnsError::Parse("DNS address limit exceeded".into()));
+                }
+                // An empty family answer does not bound the lifetime of the other family.
+                if parsed.addrs.is_empty() {
+                    continue;
+                }
+                ttl = min_ttl(ttl, parsed.ttl);
+                // parse_complete deduplicates canonical IPs, and the family check makes A and AAAA disjoint.
+                if addresses.is_empty() {
+                    addresses = parsed.addrs;
+                } else {
+                    addresses.extend(parsed.addrs);
                 }
             }
         } else {
             let body = fetcher.get(&url).await?;
             let parsed = query.response.parse_complete(&body)?;
-            addresses = parsed.addrs;
+            addresses = policy.select(parsed.addrs);
             ttl = parsed.ttl;
         }
-        require_addresses(policy.select(addresses)).map(|addrs| DnsAnswer { addrs, ttl })
+        require_addresses(addresses).map(|addrs| DnsAnswer { addrs, ttl })
     };
     let attempt = if policy == DnsQueryPolicy::Native {
         primary.await
