@@ -80,6 +80,18 @@ a cold function by exact path, module-qualified owner, name and reason in
 registration when its last tracing call disappears. Use `--list` to inspect
 the current matches and registry errors.
 
+**HTTP radix construction** (`gateway-tracing-guard-radix-registration`, fixed).
+The scanner keeps lifetime parameters in the impl owner. The bare `RadixPath`
+owner and removed `initialize_internal` method left two stale registrations.
+HTTPRoute publication, delegation subtree construction and path policy binding
+call `build_route_rules` → `RadixRouteMatchEngine::build` → `<'a> RadixPath<'a>::new`.
+The warnings concern configured patterns and the build summary reports counts.
+Requests use `match_route` or `match_child` on the published tree. Recheck callers
+before updating either registration if construction moves or becomes lazy.
+The checker self-test passed all 20 cases, including exact lifetime ownership,
+stale method detection and a request-time match. The repository scan reported
+zero violations and zero registry errors.
+
 See [coding-standards/01-log-safety.md](../../../03-coding/01-log-safety.md) Iron Rule 3 for details.
 
 ---

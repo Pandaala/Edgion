@@ -155,11 +155,11 @@ COLD_FUNCTION_REGISTRATIONS = [
         "configuration publication assembles cached stream entries",
     ),
     ("routes/grpc/match_unit.rs", "GrpcMatchInfo", "new", "route matcher construction"),
-    ("routes/http/match_engine/radix_path.rs", "RadixPath", "new", "route matcher construction"),
+    ("routes/http/match_engine/radix_path.rs", "<'a> RadixPath<'a>", "new", "route matcher construction"),
     (
         "routes/http/match_engine/radix_route_match.rs",
         "RadixRouteMatchEngine",
-        "initialize_internal",
+        "build",
         "route matcher construction",
     ),
     ("routes/http/match_engine/regex_routes_engine.rs", "RegexRoutesEngine", "build", "route matcher construction"),
@@ -354,12 +354,23 @@ def _matching_brace(source: str, opening: int) -> int | None:
 
 
 def _body_span(source: str, start: int) -> tuple[int, int] | None:
-    opening = source.find("{", start)
-    semicolon = source.find(";", start)
-    if opening < 0 or (semicolon >= 0 and semicolon < opening):
-        return None
-    end = _matching_brace(source, opening)
-    return None if end is None else (opening, end)
+    # Array types can contain both a separator and a block, e.g. [T; { N + 1 }].
+    bracket_depth = 0
+    for index in range(start, len(source)):
+        char = source[index]
+        if char == "[":
+            bracket_depth += 1
+        elif char == "]":
+            if bracket_depth == 0:
+                return None
+            bracket_depth -= 1
+        elif bracket_depth == 0:
+            if char == ";":
+                return None
+            if char == "{":
+                end = _matching_brace(source, index)
+                return None if end is None else (index, end)
+    return None
 
 
 def _test_module_spans(source: str) -> list[tuple[int, int]]:

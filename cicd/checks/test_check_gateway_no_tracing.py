@@ -51,6 +51,40 @@ def test_inline_module_is_part_of_method_owner():
     assert len(hits) == 1 and hits[0][2] == "hot::Plugin::new", hits
 
 
+def test_lifetime_parameters_are_part_of_the_exact_impl_owner():
+    source = """
+    impl<'a> RadixPath<'a> { fn new() { tracing::warn!("configuration"); } }
+    impl<'a> RequestPath<'a> { fn new() { tracing::warn!("request"); } }
+    """
+    path = "routes/http/match_engine/radix_path.rs"
+    hits = violations(source, path, {(path, "<'a> RadixPath<'a>", "new")})
+    assert [hit[2] for hit in hits] == ["<'a> RequestPath<'a>::new"], hits
+    hits = violations(source, path, {(path, "RadixPath", "new")})
+    assert [hit[2] for hit in hits] == ["<'a> RadixPath<'a>::new", "<'a> RequestPath<'a>::new"], hits
+
+
+def test_renamed_constructor_requires_a_new_registration_and_keeps_matching_hot():
+    source = """
+    impl RadixRouteMatchEngine {
+        fn build() { tracing::info!("configuration"); }
+        fn match_route(&self) { tracing::info!("request"); }
+    }
+    """
+    path = "routes/http/match_engine/radix_route_match.rs"
+    owner = "RadixRouteMatchEngine"
+    stale = (path, owner, "initialize_internal")
+    result = scan_source(path, source, {stale})
+    assert [hit[2] for hit in result.violations] == [f"{owner}::build", f"{owner}::match_route"], result
+    errors = validate_registrations(
+        [(*stale, "route matcher construction")], {path}, {path: result.functions}, {path: result.tracing_functions}
+    )
+    assert errors == [
+        f"stale cold-function registration (function missing): {path}::{owner}::initialize_internal"
+    ], errors
+    hits = violations(source, path, {(path, owner, "build")})
+    assert [hit[2] for hit in hits] == [f"{owner}::match_route"], hits
+
+
 def test_constructor_like_hot_helper_names_are_not_implicitly_cold():
     source = """
     fn build_headers() { tracing::debug!("hot"); }
@@ -74,6 +108,33 @@ def test_multiline_async_generic_function_is_attributed():
     """
     hits = violations(source)
     assert len(hits) == 1 and hits[0][2] == "<free>::run_request", hits
+
+
+def test_array_signatures_preserve_method_identity():
+    source = """
+    impl Matcher {
+        fn candidates() -> [u32; 8] { tracing::info!("request"); todo!() }
+        fn ordered_candidates(&self) -> SmallVec<[(u32, u32); 8]> { tracing::info!("request"); todo!() }
+        fn check(input: [[u8; 2]; 4]) { tracing::info!("request"); }
+    }
+    """
+    result = scan_source("routes/http/match_engine/example.rs", source, set())
+    expected = [("Matcher", name) for name in ("candidates", "ordered_candidates", "check")]
+    assert result.functions == expected, result
+    assert result.tracing_functions == set(expected), result
+    assert [hit[2] for hit in result.violations] == [f"{owner}::{name}" for owner, name in expected], result
+
+
+def test_bodyless_array_declaration_stops_before_next_function():
+    source = """
+    trait Matcher {
+        fn candidates() -> [u32; 8];
+        fn request(&self) { tracing::info!("request"); }
+    }
+    """
+    result = scan_source("routes/http/match_engine/example.rs", source, set())
+    assert result.functions == [("<free>", "request")], result
+    assert [hit[2] for hit in result.violations] == ["<free>::request"], result
 
 
 def test_comments_and_literals_do_not_count_as_tracing():

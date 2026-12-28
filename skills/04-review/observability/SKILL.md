@@ -36,6 +36,8 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Gateway tracing diagnostics preserve Rust function boundaries](regression-guards/gateway-tracing-function-boundaries.md)
+
 - [Exclude certificate headers from direct access log collection](regression-guards/certificate-header-log-projection.md)
 
 - [Outbound presence warnings belong to the calling plugin](regression-guards/outbound-presence-diagnostics.md)
