@@ -21,7 +21,11 @@ description: Cache residue detection — wipe-all + store-stats based leak detec
    - `GET controller /api/v1/debug/store-stats`
    - `GET gateway /api/v1/debug/store-stats`
    - The built-in ignore-path filters out structural constant fields (e.g., `next_resource_version`).
-5. All zero → exit 0; residue still present after timeout → exit 1 (mode=fail) / 0 + warning (mode=warn); endpoint unreachable → exit 2.
+5. All zero → exit 0. A failed mandatory stats read or malformed envelope → exit 2.
+   When residue remains at timeout, the validator keeps names from required checks and
+   fetches missing diagnostic samples once for the final report. Sampling time is reported
+   separately and can extend the run beyond the poll timeout. Unavailable optional lists
+   leave the counts and exit decision unchanged → exit 1 (mode=fail) / 0 (mode=warn).
 
 ## Adding a new store to leak detection
 

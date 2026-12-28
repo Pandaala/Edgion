@@ -237,36 +237,28 @@ async fn main() {
     }
 
     // Step 3: poll until empty or timeout
-    let deadline = Instant::now() + Duration::from_secs(args.timeout_secs);
-    let last: Snapshot = loop {
-        match collect(
-            &client,
-            &args,
-            &ignored_controller_configmaps,
-            &ignored_controller_conf_sync_secrets,
-        )
-        .await
-        {
-            Ok(snap) => {
-                if snap.is_empty() {
-                    eprintln!("[PASS] All checked caches are empty");
-                    process::exit(0);
-                }
-                if Instant::now() >= deadline {
-                    break snap;
-                }
-                tokio::time::sleep(Duration::from_millis(args.poll_interval_ms)).await;
-            }
-            Err(e) => {
-                eprintln!("[ERROR] collect failed: {}", e);
-                process::exit(2);
-            }
+    let last = match poll_for_report(
+        &client,
+        &args,
+        &ignored_controller_configmaps,
+        &ignored_controller_conf_sync_secrets,
+    )
+    .await
+    {
+        Ok(snap) => snap,
+        Err(e) => {
+            eprintln!("[ERROR] collect failed: {}", e);
+            process::exit(2);
         }
     };
 
     // Step 4: print report and exit per mode
-    print_report(&last, args.timeout_secs);
-    match decide_exit(false, &args.mode) {
+    if last.is_empty() {
+        eprintln!("[PASS] All checked caches are empty");
+    } else {
+        print_report(&last, args.timeout_secs);
+    }
+    match decide_exit(last.is_empty(), &args.mode) {
         Ok(decision) => process::exit(decision.code()),
         Err(msg) => {
             eprintln!("[ERROR] {}", msg);
@@ -452,6 +444,55 @@ async fn clear_access_logs(client: &Client, gateway: &str, token: Option<&str>) 
     Ok(())
 }
 
+async fn poll_for_report(
+    client: &Client,
+    args: &Args,
+    ignored_controller_configmaps: &BTreeSet<String>,
+    ignored_controller_conf_sync_secrets: &BTreeSet<String>,
+) -> anyhow::Result<Snapshot> {
+    let deadline = Instant::now() + Duration::from_secs(args.timeout_secs);
+    let mut last = loop {
+        let snap = collect(
+            client,
+            args,
+            ignored_controller_configmaps,
+            ignored_controller_conf_sync_secrets,
+        )
+        .await?;
+        if snap.is_empty() {
+            return Ok(snap);
+        }
+        if Instant::now() >= deadline {
+            break snap;
+        }
+        tokio::time::sleep(Duration::from_millis(args.poll_interval_ms)).await;
+    };
+
+    // Optional names cannot affect convergence. Keep samples from mandatory identity checks.
+    let started = Instant::now();
+    for path in last.residue.keys() {
+        if last.samples.contains_key(path) {
+            continue;
+        }
+        if let Some(samples) = fetch_samples(
+            client,
+            args,
+            path,
+            ignored_controller_configmaps,
+            ignored_controller_conf_sync_secrets,
+        )
+        .await
+        {
+            last.samples.insert(path.clone(), samples);
+        }
+    }
+    eprintln!(
+        "[INFO] Optional residue sampling after polling took {} ms",
+        Instant::now().saturating_duration_since(started).as_millis()
+    );
+    Ok(last)
+}
+
 async fn collect(
     client: &Client,
     args: &Args,
@@ -563,24 +604,6 @@ async fn collect(
             .await?;
         let data = require_store_stats_data(&body, "gateway")?;
         walk_json("gateway", data, &mut snap);
-    }
-
-    // Best-effort sample key collection
-    for (path, _) in snap.residue.clone() {
-        if snap.samples.contains_key(&path) {
-            continue;
-        }
-        if let Some(samples) = fetch_samples(
-            client,
-            args,
-            &path,
-            ignored_controller_configmaps,
-            ignored_controller_conf_sync_secrets,
-        )
-        .await
-        {
-            snap.samples.insert(path, samples);
-        }
     }
 
     Ok(snap)
@@ -1240,8 +1263,183 @@ mod exit_tests {
 mod e2e_tests {
     use super::*;
     use serde_json::json;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn poll_args(ctrl: &MockServer, gw: &MockServer) -> Args {
+        Args::parse_from([
+            "cache_residue",
+            "--controller-addr",
+            &ctrl.uri(),
+            "--gateway-addr",
+            &gw.uri(),
+            "--controller-token",
+            "ctrl-test",
+            "--gateway-token",
+            "gw-test",
+            "--poll-interval-ms",
+            "0",
+            "--no-wipe",
+        ])
+    }
+
+    async fn next_stats(server: &MockServer, body: Value) {
+        Mock::given(method("GET"))
+            .and(path("/api/v1/debug/store-stats"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn transient_residue_rechecks_baselines_without_optional_lists() {
+        let ctrl = MockServer::start().await;
+        let gw = MockServer::start().await;
+        let args = poll_args(&ctrl, &gw);
+        for count in [1, 0] {
+            next_stats(
+                &ctrl,
+                json!({"success": true, "data": {
+                    "conf_center_storage": {"Service": count}, "secret_store": 0, "secret_store_keys": []
+                }}),
+            )
+            .await;
+            next_stats(
+                &gw,
+                json!({"success": true, "data": {
+                    "client_caches": {"by_kind": {"Service": count}}
+                }}),
+            )
+            .await;
+        }
+        for kind in ["ConfigMap", "Secret"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/namespaced/{kind}")))
+                .and(header("authorization", "Bearer ctrl-test"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+                .expect(2)
+                .mount(&ctrl)
+                .await;
+        }
+        let snap = poll_for_report(
+            &test_client_builder().build().unwrap(),
+            &args,
+            &BTreeSet::from(["app/kube-root-ca.crt".into()]),
+            &BTreeSet::from(["app/edgion-conf-sync-ca".into()]),
+        )
+        .await
+        .unwrap();
+        assert!(snap.is_empty());
+        // Only stats and mandatory baseline lists, even on the first nonempty poll.
+        assert_eq!(ctrl.received_requests().await.unwrap().len(), 6);
+        assert_eq!(gw.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn terminal_residue_samples_once_per_page_and_keeps_unavailable_counts() {
+        let ctrl = MockServer::start().await;
+        let gw = MockServer::start().await;
+        let mut args = poll_args(&ctrl, &gw);
+        args.timeout_secs = 0;
+        next_stats(
+            &ctrl,
+            json!({"success": true, "data": {"conf_center_storage": {"Service": 2}}}),
+        )
+        .await;
+        next_stats(
+            &gw,
+            json!({"success": true, "data": {
+                "client_caches": {"by_kind": {"Service": 4, "HTTPRoute": 1}}
+            }}),
+        )
+        .await;
+        let item = |name: &str| json!({"metadata": {"namespace": "app", "name": name}});
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaced/Service"))
+            .and(header("authorization", "Bearer ctrl-test"))
+            .and(query_param_is_missing("continue"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [item("first")], "continue_token": "next"
+            })))
+            .expect(1)
+            .mount(&ctrl)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/namespaced/Service"))
+            .and(header("authorization", "Bearer ctrl-test"))
+            .and(query_param("continue", "next"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [item("second")]})))
+            .expect(1)
+            .mount(&ctrl)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/configclient/Service/list"))
+            .and(header("authorization", "Bearer gw-test"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [item("a"), item("b"), item("c"), item("d")]
+            })))
+            .expect(1)
+            .mount(&gw)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/configclient/HTTPRoute/list"))
+            .and(header("authorization", "Bearer gw-test"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&gw)
+            .await;
+        let snap = poll_for_report(
+            &test_client_builder().build().unwrap(),
+            &args,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            snap.samples["controller.conf_center_storage.Service"],
+            ["app/first", "app/second"]
+        );
+        assert_eq!(
+            snap.samples["gateway.client_caches.by_kind.Service"],
+            ["app/a", "app/b", "app/c"]
+        );
+        assert_eq!(snap.residue["gateway.client_caches.by_kind.HTTPRoute"], 1);
+        assert!(!snap.samples.contains_key("gateway.client_caches.by_kind.HTTPRoute"));
+        assert_eq!(decide_exit(snap.is_empty(), "warn").unwrap().code(), 0);
+        assert_eq!(decide_exit(snap.is_empty(), "fail").unwrap().code(), 1);
+    }
+
+    #[tokio::test]
+    async fn malformed_stats_after_residue_abort_without_sampling_or_reading_skipped_side() {
+        let ctrl = MockServer::start().await;
+        let gw = MockServer::start().await;
+        let mut args = poll_args(&ctrl, &gw);
+        args.skip = Some("controller".into());
+        next_stats(
+            &gw,
+            json!({"success": true, "data": {
+                "client_caches": {"by_kind": {"Service": 1}}
+            }}),
+        )
+        .await;
+        next_stats(&gw, json!({"success": true, "data": null})).await;
+        let error = poll_for_report(
+            &test_client_builder().build().unwrap(),
+            &args,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("gateway store-stats response data must be an object"));
+        assert!(ctrl.received_requests().await.unwrap().is_empty());
+        assert_eq!(gw.received_requests().await.unwrap().len(), 2);
+    }
 
     #[tokio::test]
     async fn collect_with_residue_returns_nonempty_snapshot() {
@@ -1423,7 +1621,7 @@ mod e2e_tests {
             k8s_leader_service: None,
             wipe_timeout_secs: DEFAULT_WIPE_TIMEOUT_SECS,
             report_wipe_inventory: false,
-            timeout_secs: 1,
+            timeout_secs: 0,
             poll_interval_ms: 100,
             mode: "warn".to_string(),
             skip: Some("gateway".to_string()),
@@ -1431,7 +1629,7 @@ mod e2e_tests {
             ignore_controller_conf_sync_secret: Vec::new(),
         };
         let ignored = parse_controller_configmap_ignores(&args.ignore_controller_configmap).unwrap();
-        let snap = collect(
+        let snap = poll_for_report(
             &test_client_builder().build().expect("test HTTP client"),
             &args,
             &ignored,
@@ -1440,6 +1638,7 @@ mod e2e_tests {
         .await
         .unwrap();
 
+        assert_eq!(ctrl.received_requests().await.unwrap().len(), 2);
         assert_eq!(snap.residue.get("controller.conf_center_storage.ConfigMap"), Some(&2));
         assert_eq!(
             snap.samples.get("controller.conf_center_storage.ConfigMap"),
@@ -1556,7 +1755,7 @@ mod e2e_tests {
             k8s_leader_service: None,
             wipe_timeout_secs: DEFAULT_WIPE_TIMEOUT_SECS,
             report_wipe_inventory: false,
-            timeout_secs: 1,
+            timeout_secs: 0,
             poll_interval_ms: 100,
             mode: "warn".to_string(),
             skip: Some("gateway".to_string()),
@@ -1564,7 +1763,7 @@ mod e2e_tests {
             ignore_controller_conf_sync_secret: secret_keys.iter().cloned().collect(),
         };
 
-        let snap = collect(
+        let snap = poll_for_report(
             &test_client_builder().build().expect("test HTTP client"),
             &args,
             &BTreeSet::new(),
@@ -1572,6 +1771,7 @@ mod e2e_tests {
         )
         .await
         .unwrap();
+        assert_eq!(ctrl.received_requests().await.unwrap().len(), 2);
         assert_eq!(snap.residue.get("controller.conf_center_storage.Secret"), Some(&1));
         assert_eq!(snap.residue.get("controller.secret_store"), Some(&1));
         assert_eq!(

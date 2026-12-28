@@ -24,6 +24,27 @@ missing/null/non-object `data` is an infrastructure error, never an empty cache
 snapshot. This prevents an unavailable or contract-broken diagnostics handler
 from making the final residue gate pass without checking either process.
 
+## Cache residue polling and report samples
+
+`IMPROVE-TESTS-01` — In `edgion-tests/src/validator/cache_residue.rs`, ordinary
+polls used to clone the residue map and await optional resource lists before
+checking the deadline. Even a transient count could consume the next poll's
+time. `poll_for_report` now uses `collect` for mandatory observations only.
+Each enabled side still supplies valid stats on every poll. Configured ConfigMap
+and Secret exceptions still require exact verification, with raw and runtime
+keys checked against their own stores. Staged cleanup inventories remain separate.
+
+Only a nonempty terminal snapshot needs optional lists. Keep existing samples,
+fill missing names once per eligible path, and measure that work after polling.
+Names may reflect later state. Missing diagnostics cannot change the recorded
+counts or exit decision. The poll timeout does not bound total reporting time.
+
+`cargo test -p edgion-tests --bin cache_residue` passed 46 tests. Mock request
+counts cover transient residue, mandatory rechecks, malformed subsequent stats,
+verified names, authenticated pagination and an unavailable optional list.
+These checks do not establish live convergence timing. Revisit when changing
+which lists affect counts, the polling deadline or report consumers.
+
 ## Configuration submission and log pipelines
 
 `start_all_with_conf.sh::load_configs` submits each selected suite through
