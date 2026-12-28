@@ -69,15 +69,29 @@ def elf_metadata(path, arch):
             "needed": sorted(needed), "glibc_versions": sorted(v.decode() for v in versions)}
 
 
-def content(stage, source, destination, mode=0o644, kind=None, group="root"):
-    # Numbered staging filenames avoid collisions across similarly named docs.
-    target = stage / "assets" / str(len(list((stage / "assets").iterdir())))
-    shutil.copyfile(source, target)
-    entry = {"src": "/stage/" + str(target.relative_to(stage)), "dst": destination,
-             "file_info": {"mode": mode, "owner": "root", "group": group}}
-    if kind:
-        entry["type"] = kind
-    return entry
+class PackageStage:
+    def __init__(self, root, *, stage_only):
+        self.root = root
+        (root / "assets").mkdir()
+        self.next_id = 0
+        self.sources = {}
+        self.stage_only = stage_only
+
+    def content(self, source, destination, mode=0o644, kind=None, group="root"):
+        src = self.sources.get(source)
+        if src is None:
+            relative = Path("assets") / str(self.next_id)
+            shutil.copyfile(source, self.root / relative)
+            self.next_id += 1
+            src = "/stage/" + str(relative)
+            # Retained stages expose one numbered asset per manifest entry.
+            if not self.stage_only:
+                self.sources[source] = src
+        entry = {"src": src, "dst": destination,
+                 "file_info": {"mode": mode, "owner": "root", "group": group}}
+        if kind:
+            entry["type"] = kind
+        return entry
 
 
 def immutable_validation(contents, extra=()):
@@ -108,41 +122,41 @@ def manifest(stage, name, format_name, args, metadata):
     index = 0 if format_name == "deb" else 1
     spec["depends"] = sorted(set(format_dependencies +
                                  [LIBRARIES[lib][index] for lib in metadata["needed"]]))
-    contents = [content(stage, args.binaries / name, f"/usr/bin/{name}", 0o755),
-                content(stage, ROOT / "LICENSE", f"/usr/share/doc/{name}/LICENSE"),
-                content(stage, PACKAGING / "README.md", f"/usr/share/doc/{name}/packaging.md")]
+    contents = [stage.content(args.binaries / name, f"/usr/bin/{name}", 0o755),
+                stage.content(ROOT / "LICENSE", f"/usr/share/doc/{name}/LICENSE"),
+                stage.content(PACKAGING / "README.md", f"/usr/share/doc/{name}/packaging.md")]
     if name == "edgion-gateway":
         waf = ROOT / "edgion-waf"
-        contents.append(content(stage, waf / "INJECTION.md", f"/usr/share/doc/{name}/waf/INJECTION.md"))
+        contents.append(stage.content(waf / "INJECTION.md", f"/usr/share/doc/{name}/waf/INJECTION.md"))
         for source in sorted((waf / "licenses").glob("*.txt")):
-            contents.append(content(stage, source, f"/usr/share/doc/{name}/waf/licenses/{source.name}"))
+            contents.append(stage.content(source, f"/usr/share/doc/{name}/waf/licenses/{source.name}"))
     if name != "edgion-cli":
         role = name.removeprefix("edgion-")
         config_group = "root" if format_name == "deb" else name
-        contents += [content(stage, STANDALONE / "systemd" / f"{name}.service",
-                             f"/usr/lib/systemd/system/{name}.service"),
-                     content(stage, PACKAGING / "config" / f"{name}.yaml",
-                             f"/etc/edgion/{role}/{name}.yaml", 0o640, "config|noreplace", config_group),
-                     content(stage, PACKAGING / "config" / f"{role}.environment",
-                             f"/etc/edgion/{role}/environment", 0o640, "config|noreplace", config_group)]
+        contents += [stage.content(STANDALONE / "systemd" / f"{name}.service",
+                                   f"/usr/lib/systemd/system/{name}.service"),
+                     stage.content(PACKAGING / "config" / f"{name}.yaml",
+                                   f"/etc/edgion/{role}/{name}.yaml", 0o640, "config|noreplace", config_group),
+                     stage.content(PACKAGING / "config" / f"{role}.environment",
+                                   f"/etc/edgion/{role}/environment", 0o640, "config|noreplace", config_group)]
         if role == "controller":
             crd_root = ROOT / "config" / "crd"
             for source in sorted(crd_root.rglob("*")):
                 if source.is_file():
-                    contents.append(content(stage, source,
-                                            "/usr/share/edgion-controller/crd/" + str(source.relative_to(crd_root))))
+                    contents.append(stage.content(source,
+                                                  "/usr/share/edgion-controller/crd/" + str(source.relative_to(crd_root))))
         else:
-            contents.append(content(stage, STANDALONE / "systemd" / "same-host.conf",
-                                    f"/usr/share/doc/{name}/same-host.conf"))
+            contents.append(stage.content(STANDALONE / "systemd" / "same-host.conf",
+                                          f"/usr/share/doc/{name}/same-host.conf"))
         for source in sorted((STANDALONE.parent / "linux-tuning").rglob("*")):
             if source.is_file():
-                contents.append(content(stage, source,
+                contents.append(stage.content(source,
                     f"/usr/share/doc/{name}/linux-tuning/" + str(source.relative_to(STANDALONE.parent / "linux-tuning"))))
         common = (PACKAGING / "scripts" / "hooks" / "common.sh").read_text()
         common = common.replace("@ROLE@", role).replace("@FORMAT@", format_name)
         common = common.replace("@IMMUTABLE_LAYOUT@", immutable_validation(
             contents, [f"/usr/libexec/{name}/package-recover"]))
-        recovery = stage / f"{name}-{format_name}-recover.sh"
+        recovery = stage.root / f"{name}-{format_name}-recover.sh"
         recovery.write_text("#!/bin/sh\n" + common + "\n" + """
 case "${1:-}" in
     --cancel)
@@ -165,13 +179,13 @@ case "${1:-}" in
     *) fail 'Usage: package-recover [--cancel]' ;;
 esac
 """)
-        contents.append(content(stage, recovery, f"/usr/libexec/{name}/package-recover", 0o755))
+        contents.append(stage.content(recovery, f"/usr/libexec/{name}/package-recover", 0o755))
         spec["scripts"] = {}
         phases = ["preinstall", "postinstall", "preremove", "postremove"]
         if format_name == "rpm":
             phases.append("posttrans")
         for phase in phases:
-            hook_path = stage / f"{name}-{format_name}-{phase}.sh"
+            hook_path = stage.root / f"{name}-{format_name}-{phase}.sh"
             tail = (PACKAGING / "scripts" / "hooks" / f"{format_name}-{phase}.sh").read_text()
             hook_path.write_text("#!/bin/sh\n" + common + "\n" + tail)
             hook_path.chmod(0o755)
@@ -182,7 +196,7 @@ esac
                 spec["scripts"][phase] = hook_source
     spec["contents"] = contents
     if name == "edgion-cli":
-        preinstall = stage / f"{name}-{format_name}-preinstall.sh"
+        preinstall = stage.root / f"{name}-{format_name}-preinstall.sh"
         common = (PACKAGING / "scripts" / "hooks" / "common.sh").read_text()
         common = common.replace("@ROLE@", "cli").replace("@FORMAT@", format_name)
         common = common.replace("@IMMUTABLE_LAYOUT@", immutable_validation(contents))
@@ -211,11 +225,10 @@ def main():
                 for name in ("edgion-controller", "edgion-gateway", "edgion-cli")}
     formats = ("deb", "rpm") if args.format == "all" else (args.format,)
     with tempfile.TemporaryDirectory(prefix="edgion-package-") as directory:
-        stage = Path(directory)
-        (stage / "assets").mkdir()
+        stage = PackageStage(Path(directory), stage_only=args.stage_only)
         for format_name in formats:
             for name in metadata:
-                config_path = stage / f"{name}-{format_name}.json"
+                config_path = stage.root / f"{name}-{format_name}.json"
                 spec = manifest(stage, name, format_name, args, metadata[name])
                 config_path.write_text(json.dumps(spec, indent=2) + "\n")
                 if not args.stage_only:
@@ -223,7 +236,7 @@ def main():
                     filename = (f"{name}_{args.version}-{args.release}_{args.arch}.deb" if format_name == "deb"
                                 else f"{name}-{args.version}-{args.release}.{rpm_arch}.rpm")
                     subprocess.run(["docker", "run", "--rm",
-                                    "--mount", f"type=bind,source={stage},target=/stage,readonly",
+                                    "--mount", f"type=bind,source={stage.root},target=/stage,readonly",
                                     "--mount", f"type=bind,source={args.output},target=/output",
                                     NFPM_IMAGE, "package", "--config", f"/stage/{config_path.name}",
                                     "--packager", format_name, "--target", f"/output/{filename}"], check=True)
@@ -231,7 +244,7 @@ def main():
             retained = args.output / f"stage-{args.version}-{args.release}"
             if retained.exists():
                 raise ValueError(f"staging destination already exists: {retained}")
-            shutil.copytree(stage, retained)
+            shutil.copytree(stage.root, retained)
     (args.output / f"elf-{args.arch}-{args.version}-{args.release}.json").write_text(json.dumps(metadata, indent=2) + "\n")
     hashes = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
               for path in sorted(args.output.iterdir()) if path.suffix in (".deb", ".rpm")}

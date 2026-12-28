@@ -1,6 +1,6 @@
 ---
 name: review-packaging
-description: Review knowledge for container image packaging and runtime entrypoints, grouped by decision type.
+description: Review knowledge for standalone packages, container images and runtime entrypoints, grouped by decision type.
 ---
 
 # packaging review knowledge
@@ -14,6 +14,7 @@ before applying a decision to current code.
 - [Product compilation across Docker image modes](regression-guards/product-image-compilation.md)
 - [Release Cargo Cache Reuse Across Architectures](regression-guards/release-cargo-cache.md)
 - [Runtime Image Entrypoint Is Fixed at Build Time](regression-guards/runtime-image-entrypoint.md)
+- [Standalone package asset staging](regression-guards/standalone-package-staging.md)
 
 ## Intentional design
 
