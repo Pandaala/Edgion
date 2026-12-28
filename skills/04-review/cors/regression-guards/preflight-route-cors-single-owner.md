@@ -54,7 +54,7 @@ AllOptions, continuation, header-write failure and both filters' wire cases. Thi
 was a unit run without a live shared cache or external gateway. Revisit
 if entry caching, scope resolution or response timing changes. See the
 [dispatch contract](../../../01-architecture/02-gateway/02-pingora-lifecycle.md)
-and [separate cache variation investigation](../../../../tasks/todo/cors-origin-cache-variation.md).
+and [ordinary response cache variation](ordinary-response-cache-variation.md).
 
 ## Core Rationale
 

@@ -15,6 +15,12 @@ These are part of the Gateway API specification and are configured inline in `ru
 | `RequestRedirect` | Return a 301/302/303/307/308 redirect instead of proxying | Request (terminating) |
 | `URLRewrite` | Rewrite the request hostname and/or path before forwarding | Request |
 | `RequestMirror` | Copy a fraction of traffic to a second backend (fire-and-forget) | Request (non-blocking) |
+| `CORS` | Configure cross-origin access in `rules[].filters` only | Request for preflight, response for ordinary requests |
+
+Native `CORS` appends `Vary: Origin` to ordinary proxied responses and preserves existing upstream cache dimensions. This lets caches distinguish requests with a missing or denied origin from requests with an allowed origin.
+With `allowOrigins: ["*"]` and `allowCredentials` false or omitted, allowed ordinary requests always receive `Access-Control-Allow-Origin: *`, even with `Cookie` or `Authorization`. With credentials enabled, the gateway echoes the allowed origin.
+
+When using either CORS filter with [ResponseCache](edgion-plugins/response-cache.md) and `sharePublicGet: true`, include `{type: header, name: origin}` in `vary`. Otherwise, responses with `Vary: Origin` bypass shared storage.
 
 A minimal example that injects a header:
 
@@ -45,7 +51,7 @@ spec:
 
 ### Edgion extension plugins (via ExtensionRef)
 
-Everything beyond the five standard filters — CORS, JWT/Basic/Key/LDAP/HMAC auth, rate limiting, IP restriction, mocking, proxy rewrite, DSL scripting, and more — is provided as an `EdgionPlugins` custom resource. You attach it to a route with the standard Gateway API `ExtensionRef` filter:
+The `EdgionPlugins` custom resource provides [extended CORS](edgion-plugins/cors.md), JWT/Basic/Key/LDAP/HMAC auth, rate limiting, IP restriction, mocking, proxy rewrite, DSL scripting, and more. You attach it to a route with the standard Gateway API `ExtensionRef` filter:
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1

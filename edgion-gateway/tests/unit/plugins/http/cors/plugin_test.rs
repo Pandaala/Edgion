@@ -74,6 +74,16 @@ fn maximum_header_set_stays_inline_and_preserves_order() {
     );
 }
 
+fn expect_origin_vary(session: &mut MockPluginSession, count: usize) {
+    session
+        .expect_append_response_header()
+        .times(count)
+        .returning(|name, value| {
+            assert_eq!((name, value), ("Vary", "Origin"));
+            Ok(())
+        });
+}
+
 #[tokio::test]
 async fn test_origin_not_allowed() {
     let config = create_cors_config();
@@ -85,6 +95,7 @@ async fn test_origin_not_allowed() {
     let mut headers = http::HeaderMap::new();
     headers.insert("origin", http::HeaderValue::from_static("https://evil.com"));
     mock_session.expect_request_header_map().times(1).return_const(headers);
+    expect_origin_vary(&mut mock_session, 1);
 
     let result = cors.run_request(&mut mock_session, &mut plugin_log).await;
 
@@ -137,7 +148,7 @@ async fn origin_allowed_via_new(config: &CorsConfig, origin: &'static str) -> bo
     mock_session.expect_get_method().return_const("GET".to_string());
     setup_header_mocks(&mut mock_session, &[("origin", origin)]);
     mock_session.expect_set_response_header().returning(|_, _| Ok(()));
-    mock_session.expect_append_response_header().returning(|_, _| Ok(()));
+    expect_origin_vary(&mut mock_session, 1);
 
     let _ = cors.run_request(&mut mock_session, &mut plugin_log).await;
     plugin_log.contains("origin match:allow")
@@ -200,7 +211,7 @@ async fn simple_request_queued_headers(config: &CorsConfig) -> Vec<(String, Stri
         sink.lock().push((name.to_ascii_lowercase(), value.to_string()));
         Ok(())
     });
-    mock_session.expect_append_response_header().returning(|_, _| Ok(()));
+    expect_origin_vary(&mut mock_session, 1);
 
     let result = cors.run_request(&mut mock_session, &mut plugin_log).await;
     assert_eq!(result, PluginRunningResult::GoodNext);
@@ -319,11 +330,64 @@ async fn test_no_origin_header_skip() {
     let mut plugin_log = PluginLog::new("Cors");
 
     setup_header_mocks(&mut mock_session, &[]);
+    expect_origin_vary(&mut mock_session, 1);
 
     let result = cors.run_request(&mut mock_session, &mut plugin_log).await;
 
     assert_eq!(result, PluginRunningResult::GoodNext);
-    // No origin header, should skip CORS processing (no logs)
+    assert!(!plugin_log.contains("origin match"));
+}
+
+#[tokio::test]
+async fn wildcard_varies_actual_responses_but_preserves_forwarded_preflight() {
+    let cors = Cors::new(&CorsConfig {
+        allow_origins: "*".into(),
+        allow_credentials: false,
+        timing_allow_origins: Some("https://example.com".into()),
+        preflight_continue: true,
+        ..create_cors_config()
+    });
+    for (method, origin) in [
+        ("GET", "https://example.com"),
+        ("GET", "https://other.example"),
+        ("GET", "null"),
+        ("OPTIONS", "https://example.com"),
+    ] {
+        let mut session = MockPluginSession::new();
+        session.expect_get_method().return_const(method.to_owned());
+        setup_header_mocks(
+            &mut session,
+            &[("origin", origin), ("access-control-request-method", "GET")],
+        );
+        expect_origin_vary(&mut session, usize::from(method == "GET"));
+        session
+            .expect_set_response_header()
+            .withf(|name, value| name == "Access-Control-Allow-Origin" && value == "*")
+            .times(usize::from(origin != "null"))
+            .returning(|_, _| Ok(()));
+        session
+            .expect_set_response_header()
+            .withf(move |name, value| name == "Timing-Allow-Origin" && value == origin)
+            .times(usize::from(origin == "https://example.com"))
+            .returning(|_, _| Ok(()));
+        if method == "OPTIONS" {
+            session
+                .expect_set_response_header()
+                .withf(|name, _| {
+                    matches!(
+                        name,
+                        "Access-Control-Allow-Methods" | "Access-Control-Allow-Headers" | "Access-Control-Max-Age"
+                    )
+                })
+                .times(3)
+                .returning(|_, _| Ok(()));
+        }
+        let mut log = PluginLog::new("Cors");
+        assert_eq!(
+            cors.run_request(&mut session, &mut log).await,
+            PluginRunningResult::GoodNext
+        );
+    }
 }
 
 #[test]
@@ -587,7 +651,7 @@ async fn request_classification_preserves_text_header_presence_and_continue_poli
                         .return_const(method.to_owned());
                     session.expect_request_header_map().return_const(headers);
                     session.expect_set_response_header().returning(|_, _| Ok(()));
-                    session.expect_append_response_header().returning(|_, _| Ok(()));
+                    expect_origin_vary(&mut session, usize::from(!terminates));
                     session
                         .expect_write_response_header()
                         .times(usize::from(terminates))

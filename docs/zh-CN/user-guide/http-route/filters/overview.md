@@ -15,6 +15,12 @@
 | `RequestRedirect` | 返回 301/302/303/307/308 重定向，不代理到后端 | 请求阶段（终止） |
 | `URLRewrite` | 在转发前重写请求主机名和/或路径 | 请求阶段 |
 | `RequestMirror` | 将部分流量复制到第二个后端（fire-and-forget） | 请求阶段（非阻塞） |
+| `CORS` | 在 `rules[].filters` 中配置跨域策略，仅支持规则级配置 | 请求阶段处理预检，响应阶段处理普通请求 |
+
+原生 `CORS` 会在普通代理响应中追加 `Vary: Origin`，保留上游已有的缓存维度。即使请求没有 `Origin` 或来源未获准，缓存也能将其与获准来源区分开。
+当 `allowOrigins: ["*"]` 且 `allowCredentials` 为 `false` 或省略时，获准的普通请求始终收到 `Access-Control-Allow-Origin: *`，携带 `Cookie` 或 `Authorization` 也一样。开启凭据时，网关回显获准的来源。
+
+若同时使用原生或扩展 CORS 与 [ResponseCache](edgion-plugins/response-cache.md) 的 `sharePublicGet: true`，请在 `vary` 中声明 `{type: header, name: origin}`。未声明时，带有 `Vary: Origin` 的响应会跳过共享存储。
 
 注入请求头的最简示例：
 
@@ -45,7 +51,7 @@ spec:
 
 ### Edgion 扩展插件（通过 ExtensionRef）
 
-超出五个标准过滤器范围的能力——CORS、JWT/Basic/Key/LDAP/HMAC 认证、限流、IP 限制、Mock、代理重写、DSL 脚本等——均通过 `EdgionPlugins` 自定义资源提供。通过标准 Gateway API 的 `ExtensionRef` 过滤器将其挂载到路由：
+`EdgionPlugins` 自定义资源提供[扩展 CORS](edgion-plugins/cors.md)、JWT/Basic/Key/LDAP/HMAC 认证、限流、IP 限制、Mock、代理重写和 DSL 脚本等能力。通过标准 Gateway API 的 `ExtensionRef` 过滤器将其挂载到路由：
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1

@@ -95,8 +95,11 @@ The most complex phase, responsible for request parsing and route matching:
    - Native CORS follows Gateway API validation and reads the live Origin again
      at upstream response time. EdgionPlugins Cors supports regex, timing,
      private network and preflight continuation and queues headers at request
-     time. Preserve their distinct credential, wildcard, Vary and error handling
-     rules. Dispatch neither merges policies nor changes filter order.
+     time. Each executing filter appends `Vary: Origin` on ordinary responses,
+     including missing and denied origins. Native wildcard responses use the
+     configured credential policy alone on this path. Preserve the distinct
+     [preflight and ordinary response rules](../../04-review/cors/regression-guards/ordinary-response-cache-variation.md).
+     Dispatch neither merges policies nor changes filter order.
 
 4. **Plugin execution** (RequestFilter phase):
    - Run GatewayClass-global plugins, then Gateway plugins, skipping request

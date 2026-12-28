@@ -154,11 +154,11 @@ impl GapiCorsFilter {
         is_preflight: bool,
     ) -> CorsHeaderPairs<'a> {
         let mut headers = CorsHeaderPairs::new();
-        // Cookie/Authorization presence remains a live request decision.
+        // Keep actual responses stable for a given Origin, independent of credential headers.
         let acao = if self.credentials
             || !self.has_wildcard_origin
-            || session.header_str("cookie").is_some()
-            || session.header_str("authorization").is_some()
+            || (is_preflight
+                && (session.header_str("cookie").is_some() || session.header_str("authorization").is_some()))
         {
             origin
         } else {
@@ -265,20 +265,18 @@ impl UpstreamResponseFilter for GapiCorsFilter {
         session: &mut dyn PluginSession,
         plugin_log: &mut PluginLog,
     ) -> PluginRunningResult {
-        let Some(origin) = session.header_value("origin") else {
-            return PluginRunningResult::GoodNext;
-        };
-
-        if !self.is_origin_allowed(&origin) {
-            return PluginRunningResult::GoodNext;
+        if let Some(origin) = session
+            .header_value("origin")
+            .filter(|origin| self.is_origin_allowed(origin))
+        {
+            let headers = self.build_cors_headers(session, &origin, false);
+            for (name, value) in &headers {
+                let _ = session.set_response_header(name, value);
+            }
+            plugin_log.push("cors response headers applied");
         }
-
-        let headers = self.build_cors_headers(session, &origin, false);
-        for (name, value) in &headers {
-            let _ = session.set_response_header(name, value);
-        }
+        // A cache must also distinguish responses to absent or denied origins.
         let _ = session.append_response_header("Vary", "Origin");
-        plugin_log.push("cors response headers applied");
         PluginRunningResult::GoodNext
     }
 }

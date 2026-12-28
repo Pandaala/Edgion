@@ -17,10 +17,12 @@ corresponding request header, preserving missing versus empty values.
 
 Header pairs borrow fixed values and the caller-provided origin. Reflections own
 their values before session mutation; the returned lifetime must not borrow the
-session. Cookie/Authorization presence remains a live decision for wildcard
-origins without configured credentials. Configured credentials always echo the
-origin. Origin matching, validation, Vary append, header ordering and errors are
-unchanged. Native methods/allow-headers remain emitted on actual responses as
+session. Cookie/Authorization presence affects wildcard origin selection only on
+preflight without configured credentials. On ordinary responses, the wildcard
+uses the configured credential policy alone. Configured credentials always echo
+the allowed origin. See [ordinary response cache variation](ordinary-response-cache-variation.md)
+for the later change to origin selection and Vary coverage.
+Native methods/allow-headers remain emitted on actual responses as
 well as preflight; Max-Age remains preflight-only. This optimization does not
 establish or change that native response policy.
 

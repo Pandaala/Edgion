@@ -2,7 +2,7 @@
 
 > **🔌 Edgion 扩展**
 > 
-> CORS 是 `EdgionPlugins` CRD 提供的跨域配置插件，不属于标准 Gateway API。
+> 本页介绍 `EdgionPlugins` 的 `Cors` 插件。原生 HTTPRoute `CORS` 规则见[过滤器概览](../overview.md)。
 
 ## 什么是 CORS？
 
@@ -99,6 +99,12 @@ spec:
 ⚠️ **通配符来源（`*` / `**`）与 `allowCredentials: true` 组合将在解析时被拒绝。** 同样的限制也适用于 `allowMethods`、`allowHeaders`、`exposeHeaders` 和 `timingAllowOrigins`：当 `allowCredentials` 为 `true` 时，均不能包含 `*`。这与浏览器规则一致——携带凭据的响应不能使用通配符。
 
 `null` 来源始终被拒绝，即使 `allowOrigins` 为 `*`。
+
+### 共享缓存
+
+插件为普通代理响应追加 `Vary: Origin`，保留上游已有的 `Vary` 值。即使配置了 `*`，请求缺少 `Origin` 或来源为 `null` 时，插件也不会添加跨域允许头。`Timing-Allow-Origin` 还可能因来源而异。
+
+请确保 CDN 遵循 `Vary`。升级时可清除旧缓存或等待其过期，避免获准来源命中缺少允许头的旧响应。不同来源可能占用独立的缓存条目。预检缓存仍由 `maxAge` 控制。
 
 ---
 

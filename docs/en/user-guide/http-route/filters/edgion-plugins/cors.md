@@ -2,7 +2,7 @@
 
 > **🔌 Edgion extension**
 > 
-> CORS is a cross-origin resource sharing configuration plugin provided by the `EdgionPlugins` CRD; it is not part of standard Gateway API.
+> This page covers the `EdgionPlugins` `Cors` plugin. For native HTTPRoute `CORS` rules, see the [filter overview](../overview.md).
 
 ## What is CORS?
 
@@ -102,6 +102,12 @@ The `allowOrigins` value supports several magic forms:
 ⚠️ **Wildcard origins (`*` / `**`) combined with `allowCredentials: true` are rejected at parse time.** The same restriction applies to `allowMethods`, `allowHeaders`, `exposeHeaders`, and `timingAllowOrigins`: none of them may contain `*` when `allowCredentials` is `true`. This mirrors the browser rule that a credentialed response cannot use a wildcard.
 
 The `null` origin is always rejected, even when `allowOrigins` is `*`.
+
+### Shared caches
+
+The plugin appends `Vary: Origin` to ordinary proxied responses and preserves existing upstream `Vary` values. Even with `*`, the plugin omits the allow headers when `Origin` is missing or `null`. The `Timing-Allow-Origin` header can also depend on the origin.
+
+Configure your CDN to honor `Vary`. On upgrade, purge old entries or wait for them to expire so allowed origins do not receive cached responses without allow headers. Different origins can occupy separate cache entries. The `maxAge` setting still controls preflight caching.
 
 ---
 

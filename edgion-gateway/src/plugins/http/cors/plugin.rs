@@ -148,7 +148,8 @@ impl Cors {
         for (name, value) in &headers {
             session.set_response_header(name, value)?;
         }
-        if self.config.should_add_vary_header() {
+        // Even "*" varies on actual requests: null is denied and timing can be origin-specific.
+        if !is_preflight || self.config.should_add_vary_header() {
             session.append_response_header("Vary", "Origin")?;
         }
         Ok(())
@@ -200,7 +201,8 @@ impl RequestFilter for Cors {
 
     async fn run_request(&self, session: &mut dyn PluginSession, plugin_log: &mut PluginLog) -> PluginRunningResult {
         let Some(origin) = session.header_str("origin") else {
-            // No Origin header means same-origin request, skip CORS
+            // A cache must not reuse this response for an allowed origin.
+            let _ = session.append_response_header("Vary", "Origin");
             return PluginRunningResult::GoodNext;
         };
 
@@ -213,7 +215,8 @@ impl RequestFilter for Cors {
                 deny_preflight(session).await;
                 return PluginRunningResult::ErrTerminateRequest;
             }
-            // Simple request: allow through without CORS headers (browser will block)
+            // Keep the denied variant separate without granting access.
+            let _ = session.append_response_header("Vary", "Origin");
             return PluginRunningResult::GoodNext;
         };
 

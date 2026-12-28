@@ -364,7 +364,7 @@ fn prepared_values_preserve_static_and_reflected_output() {
 }
 
 #[test]
-fn wildcard_origin_uses_live_credential_presence() {
+fn wildcard_origin_uses_live_credential_presence_only_for_preflight() {
     for credentials in [None, Some(false), Some(true)] {
         for request_credential in [None, Some("cookie"), Some("authorization")] {
             let filter = GapiCorsFilter::try_new(HTTPCORSFilter {
@@ -380,16 +380,17 @@ fn wildcard_origin_uses_live_credential_presence() {
             if let Some(name) = request_credential {
                 map.insert(name, http::HeaderValue::from_static(""));
             }
-            let mut session = MockPluginSession::new();
-            session
-                .expect_request_header_map()
-                .times(if credentials == Some(true) { 0..=0 } else { 2..=4 })
-                .return_const(map);
             for preflight in [false, true] {
+                let mut session = MockPluginSession::new();
+                let check_headers = preflight && credentials != Some(true);
+                session
+                    .expect_request_header_map()
+                    .times(if check_headers { 1..=2 } else { 0..=0 })
+                    .return_const(map.clone());
                 let headers = filter.build_cors_headers(&session, "https://app.example", preflight);
                 assert_eq!(
                     headers[0].1,
-                    if credentials == Some(true) || request_credential.is_some() {
+                    if credentials == Some(true) || (preflight && request_credential.is_some()) {
                         "https://app.example"
                     } else {
                         "*"
@@ -738,8 +739,9 @@ fn prepared_origin_offsets_follow_owned_generations() {
 async fn prepared_origins_recheck_live_header_in_each_phase() {
     let filter = GapiCorsFilter::try_new(native_origin_config(vec!["https://*.allowed.example".into()])).unwrap();
     for (request, response, allowed) in [
-        ("https://a.allowed.example", "https://denied.example", false),
-        ("https://denied.example", "https://b.allowed.example", true),
+        ("https://a.allowed.example", None, false),
+        ("https://a.allowed.example", Some("https://denied.example"), false),
+        ("https://denied.example", Some("https://b.allowed.example"), true),
     ] {
         let mut session = MockPluginSession::new();
         let mut map = http::HeaderMap::new();
@@ -749,22 +751,20 @@ async fn prepared_origins_recheck_live_header_in_each_phase() {
         session
             .expect_header_value()
             .withf(|name| name == "origin")
-            .return_const(Some(response.to_owned()));
+            .once()
+            .return_const(response.map(str::to_owned));
         session
             .expect_set_response_header()
             .times(usize::from(allowed))
             .returning(move |name, value| {
                 assert_eq!(name, "Access-Control-Allow-Origin");
-                assert_eq!(value, response);
+                assert_eq!(Some(value), response);
                 Ok(())
             });
-        session
-            .expect_append_response_header()
-            .times(usize::from(allowed))
-            .returning(|name, value| {
-                assert_eq!((name, value), ("Vary", "Origin"));
-                Ok(())
-            });
+        session.expect_append_response_header().once().returning(|name, value| {
+            assert_eq!((name, value), ("Vary", "Origin"));
+            Ok(())
+        });
         let mut log = PluginLog::new("GapiCorsFilter");
         assert_eq!(
             filter.run_request(&mut session, &mut log).await,
@@ -774,5 +774,6 @@ async fn prepared_origins_recheck_live_header_in_each_phase() {
             filter.run_upstream_response_filter(&mut session, &mut log),
             PluginRunningResult::GoodNext
         );
+        assert_eq!(log.contains("cors response headers applied"), allowed);
     }
 }

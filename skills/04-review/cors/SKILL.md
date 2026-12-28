@@ -19,6 +19,7 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Ordinary CORS responses vary by Origin](regression-guards/ordinary-response-cache-variation.md)
 - [Native CORS prepares response values after validation](regression-guards/native-prepared-response-values.md)
 
 - [CORS method and header token-list validation](regression-guards/token-list-validation.md)
