@@ -5,6 +5,7 @@ use crate::conf_mgr::sync_runtime::resource_processor::handlers::GrpcRouteHandle
 use crate::conf_mgr::sync_runtime::resource_processor::{HandlerContext, ProcessResult, ProcessorHandler};
 use crate::conf_mgr::sync_runtime::workqueue::TriggerChain;
 use crate::conf_mgr::ControllerRuntime;
+use edgion_resources::prelude_resources::GRPCRoute;
 use edgion_resources::resources::route_delegation::{
     DelegationKey, DelegationTarget, DelegationTargetName, ParentRefShape, RouteKindName,
 };
@@ -222,7 +223,7 @@ async fn mixed_parent_refs_and_hostnames_get_no_keys_grpc() {
     let parsed = parse(mixed, &ctx).await;
     assert!(parsed.spec.resolved_delegation_keys.is_empty());
     assert!(matches!(
-        grpc_delegation_facts(&parsed, ctx.runtime()).shape,
+        grpc_delegation_facts(&GrpcRuleValidation::new(&parsed), ctx.runtime()).shape,
         ParentRefShape::Invalid(_)
     ));
 
@@ -253,7 +254,7 @@ async fn malformed_delegating_rules_are_invalid_rules_grpc() {
         &ctx,
     )
     .await;
-    let facts = grpc_delegation_facts(&parsed, ctx.runtime());
+    let facts = grpc_delegation_facts(&GrpcRuleValidation::new(&parsed), ctx.runtime());
     let malformed: Vec<usize> = facts.malformed_rules.iter().map(|(i, _)| *i).collect();
     assert_eq!(malformed, vec![0, 1]);
     assert_eq!(
@@ -325,7 +326,7 @@ async fn assert_backend_plugin_on_delegating_rule_is_invalid_grpc(plugin_type: &
         serde_json::json!([rule, delegating_rule("pkg.B", "t", "c2")]),
     );
     let mut parsed = parse(parent, &ctx).await;
-    let facts = grpc_delegation_facts(&parsed, ctx.runtime());
+    let facts = grpc_delegation_facts(&GrpcRuleValidation::new(&parsed), ctx.runtime());
     assert_eq!(facts.backend_plugin_on_delegating_rule.len(), 1);
     assert!(facts.backend_plugin_on_delegating_rule[0].1.contains(plugin_type));
     assert_eq!(facts.targets.len(), 1, "an invalid delegating rule publishes no edge");
@@ -376,11 +377,11 @@ fn sync_requeues_target_children_parents_and_level_dependents_grpc() {
     let c = child("t", "c", &[("infra", "parent")]);
 
     // The parent is not in the graph yet: nothing names the child.
-    let child_facts = grpc_delegation_facts(&c, &runtime);
+    let child_facts = grpc_delegation_facts(&GrpcRuleValidation::new(&c), &runtime);
     assert!(sync_delegation_graph(graph, "t", "c", &child_facts, false, || false)
         .unwrap()
         .is_empty());
-    let parent_facts = grpc_delegation_facts(&parent, &runtime);
+    let parent_facts = grpc_delegation_facts(&GrpcRuleValidation::new(&parent), &runtime);
     assert_eq!(
         sync_delegation_graph(graph, "infra", "parent", &parent_facts, true, || false).unwrap(),
         vec!["t/c".to_string()]
@@ -403,6 +404,6 @@ fn sync_requeues_target_children_parents_and_level_dependents_grpc() {
         "plain",
         serde_json::json!({"parentRefs": [{"name": "gw"}], "rules": [{"backendRefs": [{"name": "svc", "port": 50051}]}]}),
     );
-    let facts = grpc_delegation_facts(&ordinary, &runtime);
+    let facts = grpc_delegation_facts(&GrpcRuleValidation::new(&ordinary), &runtime);
     assert!(sync_delegation_graph(graph, "apps", "plain", &facts, true, || false).is_none());
 }

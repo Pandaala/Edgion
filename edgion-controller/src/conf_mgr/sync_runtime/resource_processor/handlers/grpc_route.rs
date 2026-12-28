@@ -4,6 +4,7 @@
 //! reference tracking, and GRPCRoute-to-GRPCRoute delegation validation and
 //! key publication (no flattening; see `grpc_route_delegation.rs`).
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 
 use super::super::ref_grant::validate_grpc_route_if_enabled;
@@ -60,6 +61,48 @@ async fn requeue_parents_naming_on_create(route_key: &str, ctx: &HandlerContext)
     }
 }
 
+/// Borrow one immutable route for a single parse or status pass. Ordinary
+/// non-delegating routes need no static validation during parse.
+pub(super) struct GrpcRuleValidation<'a> {
+    route: &'a GRPCRoute,
+    root: ResourceRef,
+    references: Option<GrpcRouteExtensionRefs<'a>>,
+    static_invalid: OnceCell<Vec<usize>>,
+}
+
+impl<'a> GrpcRuleValidation<'a> {
+    pub(super) fn new(route: &'a GRPCRoute) -> Self {
+        Self {
+            route,
+            root: GrpcRouteHandler::create_resource_ref(route),
+            references: GrpcRouteExtensionRefs::from_route(route).ok(),
+            static_invalid: OnceCell::new(),
+        }
+    }
+
+    pub(super) fn route(&self) -> &'a GRPCRoute {
+        self.route
+    }
+
+    pub(super) fn references(&self) -> Option<&GrpcRouteExtensionRefs<'a>> {
+        self.references.as_ref()
+    }
+
+    fn static_invalid(&self) -> &[usize] {
+        self.static_invalid.get_or_init(|| {
+            find_invalid_rule_indices(
+                self.route,
+                self.route.metadata.namespace.as_deref().unwrap_or("default"),
+            )
+        })
+    }
+
+    pub(super) fn is_statically_invalid(&self, index: usize) -> bool {
+        // The static scan emits each index once in rule order.
+        self.static_invalid().binary_search(&index).is_ok()
+    }
+}
+
 /// GRPCRoute handler
 pub struct GrpcRouteHandler {
     controller_name: String,
@@ -76,15 +119,20 @@ impl GrpcRouteHandler {
     /// hostnames, a route-wide plugin scope error, or no rule left to serve.
     /// Such a route gets no delegation level, so its descendants report
     /// `NotAttached` instead of `DelegationAccepted`.
-    fn rejected_on_own_validation(&self, route: &GRPCRoute, ctx: &HandlerContext, facts: &GrpcDelegationFacts) -> bool {
+    fn rejected_on_own_validation(
+        &self,
+        validation: &GrpcRuleValidation<'_>,
+        ctx: &HandlerContext,
+        facts: &GrpcDelegationFacts,
+    ) -> bool {
+        let route = validation.route;
         if !self.validate(route, ctx).is_empty()
             || route.spec.validate_hostnames().is_err()
-            || !backend_route_wide_scope_errors(route, ctx.runtime()).is_empty()
+            || !backend_route_wide_scope_errors(validation, ctx.runtime()).is_empty()
         {
             return true;
         }
-        let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
-        let invalid = find_controller_invalid_rule_indices_with(route, route_ns, ctx.runtime(), facts);
+        let invalid = find_controller_invalid_rule_indices_with(validation, ctx.runtime(), facts);
         !invalid.is_empty() && invalid.len() == route.spec.rules.as_ref().map_or(0, Vec::len)
     }
 
@@ -116,16 +164,15 @@ impl GrpcRouteHandler {
     ///
     /// Backend references are required so adding or removing WAF from a plugin
     /// generation revalidates the route's backend-scope ownership constraint.
-    fn register_plugin_refs(route: &GRPCRoute, ctx: &HandlerContext) {
-        let Ok(references) = GrpcRouteExtensionRefs::from_route(route) else {
+    fn register_plugin_refs(validation: &GrpcRuleValidation<'_>, ctx: &HandlerContext) {
+        let Some(references) = validation.references() else {
             return;
         };
-        let root = Self::create_resource_ref(route);
         // Parse entry clears the old generation; register every valid
         // dependency of the route's rules, including rules later withdrawn.
         for field in references.authored() {
             if let Some(receipt) = super::route_utils::ExtensionDependencyReceipt::from_field(field) {
-                receipt.register(&root, ctx.runtime());
+                receipt.register(&validation.root, ctx.runtime());
             }
         }
     }
@@ -190,18 +237,19 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
 
         // Register before protocol filtering so a plugin update can restore a
         // previously withdrawn rule.
-        Self::register_plugin_refs(&route, _ctx);
+        let validation = GrpcRuleValidation::new(&route);
+        Self::register_plugin_refs(&validation, _ctx);
 
         Self::register_service_refs(&route, _ctx);
 
         // Delegation graph (§5.2). An ordinary route costs one participant
         // probe; participants update their edges and requeue the routes whose
         // confirmation or level may have changed.
-        let facts = grpc_delegation_facts(&route, _ctx.runtime());
+        let facts = grpc_delegation_facts(&validation, _ctx.runtime());
         let gateway_attached = route.spec.parent_refs.iter().flatten().any(is_gateway_parent_ref);
         let graph = &_ctx.runtime().grpc_route_delegation_graph;
         let route_name = route.metadata.name.clone().unwrap_or_default();
-        let own_rejected = || self.rejected_on_own_validation(&route, _ctx, &facts);
+        let own_rejected = || self.rejected_on_own_validation(&validation, _ctx, &facts);
         if let Some(requeue) =
             sync_delegation_graph(graph, route_ns, &route_name, &facts, gateway_attached, own_rejected)
         {
@@ -257,13 +305,11 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
 
     fn update_status(&self, route: &mut GRPCRoute, _ctx: &HandlerContext, validation_errors: &[String]) {
         let source_error = GrpcRouteBackendRefs::from_route(route).err();
+        let validation = GrpcRuleValidation::new(route);
         if source_error.is_some() {
-            _ctx.runtime()
-                .plugin_ref_mgr
-                .clear_value_refs(&Self::create_resource_ref(route));
-        }
-        if source_error.is_none() {
-            Self::register_plugin_refs(route, _ctx);
+            _ctx.runtime().plugin_ref_mgr.clear_value_refs(&validation.root);
+        } else {
+            Self::register_plugin_refs(&validation, _ctx);
         }
         let generation = route.metadata.generation;
         let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
@@ -277,7 +323,7 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
             }
         }
         let plugin_scope_errors = if source_error.is_none() {
-            backend_route_wide_scope_errors(route, _ctx.runtime())
+            backend_route_wide_scope_errors(&validation, _ctx.runtime())
         } else {
             Vec::new()
         };
@@ -287,7 +333,7 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
             GrpcRouteBackendRefs::from_route(route).map(|references| references.effective()),
             _ctx.runtime(),
         );
-        if let Ok(refs) = GrpcRouteExtensionRefs::from_route(route) {
+        if let Some(refs) = validation.references() {
             resolved_refs_errors.extend(
                 refs.effective()
                     .filter_map(|field| super::route_utils::extension_ref_resolution_error(field, _ctx.runtime())),
@@ -302,7 +348,7 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
 
         // Delegation (§7): named-target errors of this route as a parent ride
         // ResolvedRefs; an illegal parentRef shape rejects every entry.
-        let facts = grpc_delegation_facts(route, _ctx.runtime());
+        let facts = grpc_delegation_facts(&validation, _ctx.runtime());
         let own_key = format!("{route_ns}/{}", route.metadata.name.as_deref().unwrap_or(""));
         let graph = &_ctx.runtime().grpc_route_delegation_graph;
         if source_error.is_none() {
@@ -322,9 +368,9 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
             _ => None,
         };
 
-        // Per-rule validation: find rules where ALL backend refs are invalid
+        // Combine static, delegation and plugin errors only for publication.
         let invalid_indices = if source_error.is_none() {
-            find_controller_invalid_rule_indices_with(route, route_ns, _ctx.runtime(), &facts)
+            find_controller_invalid_rule_indices_with(&validation, _ctx.runtime(), &facts)
         } else {
             Vec::new()
         };
@@ -340,13 +386,17 @@ impl ProcessorHandler<GRPCRoute> for GrpcRouteHandler {
             .flatten()
             .enumerate()
             .filter_map(|(index, rule)| {
-                rule.method_match_error()
-                    .or_else(|| rule.header_modifier_error())
+                let static_error = if source_error.is_some() || validation.is_statically_invalid(index) {
+                    rule.method_match_error().or_else(|| rule.header_modifier_error())
+                } else {
+                    None
+                };
+                static_error
                     .map(str::to_string)
                     .or_else(|| {
                         source_error
                             .is_none()
-                            .then(|| backend_plugin_scope_invalid_reason(route, index, _ctx.runtime(), false))
+                            .then(|| backend_plugin_scope_invalid_reason(&validation, index, _ctx.runtime(), false))
                             .flatten()
                     })
                     .map(|message| (index, message))
@@ -621,6 +671,12 @@ fn has_malformed_extension_ref(filters: Option<&Vec<GRPCRouteFilter>>) -> bool {
     })
 }
 
+// Tests count calls around the same static scan used in production.
+#[cfg(not(test))]
+use self::scan_static_rules as find_invalid_rule_indices;
+#[cfg(test)]
+use tests::find_invalid_rule_indices;
+
 /// Find rule indices where the rule is invalid.
 ///
 /// A rule is invalid if any method predicate is invalid, or it (or any of its backend refs) has a malformed or repeated
@@ -633,7 +689,7 @@ fn has_malformed_extension_ref(filters: Option<&Vec<GRPCRouteFilter>>) -> bool {
 /// RequestHeaderModifier on the rule + one on a backend) is not flagged because the
 /// Gateway API spec does not define it as a conflict for GRPCRoute. Note: GRPCRoute also
 /// has no mutually-exclusive filter pair like HTTPRoute's URLRewrite + RequestRedirect.
-pub(crate) fn find_invalid_rule_indices(route: &GRPCRoute, _route_ns: &str) -> Vec<usize> {
+fn scan_static_rules(route: &GRPCRoute, _route_ns: &str) -> Vec<usize> {
     let mut invalid_indices = Vec::new();
     if let Some(rules) = &route.spec.rules {
         for (idx, rule) in rules.iter().enumerate() {
@@ -671,12 +727,11 @@ pub(crate) fn find_invalid_rule_indices(route: &GRPCRoute, _route_ns: &str) -> V
 }
 
 fn find_controller_invalid_rule_indices_with(
-    route: &GRPCRoute,
-    route_namespace: &str,
+    validation: &GrpcRuleValidation<'_>,
     runtime: &ControllerRuntime,
     facts: &GrpcDelegationFacts,
 ) -> Vec<usize> {
-    let mut invalid = find_invalid_rule_indices(route, route_namespace);
+    let mut invalid = validation.static_invalid().to_vec();
     // Malformed delegating rules and backend-selecting plugins on a delegating
     // rule ride the same invalid-rule path.
     for (index, _) in facts.invalid_rules() {
@@ -685,9 +740,9 @@ fn find_controller_invalid_rule_indices_with(
         }
     }
     let already_invalid: HashSet<usize> = invalid.iter().copied().collect();
-    for (index, _) in route.spec.rules.iter().flatten().enumerate() {
+    for (index, _) in validation.route.spec.rules.iter().flatten().enumerate() {
         if !already_invalid.contains(&index)
-            && backend_plugin_scope_invalid_reason(route, index, runtime, false).is_some()
+            && backend_plugin_scope_invalid_reason(validation, index, runtime, false).is_some()
         {
             invalid.push(index);
         }
@@ -697,29 +752,28 @@ fn find_controller_invalid_rule_indices_with(
 }
 
 fn backend_plugin_scope_invalid_reason(
-    route: &GRPCRoute,
+    validation: &GrpcRuleValidation<'_>,
     rule_index: usize,
     runtime: &ControllerRuntime,
     route_wide_only: bool,
 ) -> Option<String> {
-    let references = GrpcRouteExtensionRefs::from_route(route).ok()?;
-    let root = GrpcRouteHandler::create_resource_ref(route);
+    let references = validation.references()?;
+    let root = &validation.root;
     let fields = || references.authored().filter(|field| field.slot().rule() == rule_index);
     // Register the complete valid set before any applicable content inspection.
     for field in fields() {
         if let Some(receipt) = super::route_utils::ExtensionDependencyReceipt::from_field(field) {
-            receipt.register(&root, runtime);
+            receipt.register(root, runtime);
         }
     }
-    if find_invalid_rule_indices(route, route.metadata.namespace.as_deref().unwrap_or("default")).contains(&rule_index)
-    {
+    if validation.is_statically_invalid(rule_index) {
         return None;
     }
     // Rule-level transcoder rejection precedes backend-scope WAF/RequestId,
     // matching the existing gRPC status priority.
     if let Some(plugin) = fields()
         .filter(|field| field.slot().backend().is_none())
-        .find_map(|field| super::route_utils::http_route_only_plugin(runtime, &root, field))
+        .find_map(|field| super::route_utils::http_route_only_plugin(runtime, root, field))
     {
         return Some(format!("{plugin} requires HTTPRoute rule scope"));
     }
@@ -727,26 +781,27 @@ fn backend_plugin_scope_invalid_reason(
         .filter(|field| field.slot().backend().is_some())
         .find_map(|field| {
             if route_wide_only {
-                super::route_utils::backend_request_scope_route_wide_error(runtime, &root, field)
+                super::route_utils::backend_request_scope_route_wide_error(runtime, root, field)
             } else {
-                super::route_utils::backend_request_scope_extension_ref_error(runtime, &root, field)
+                super::route_utils::backend_request_scope_extension_ref_error(runtime, root, field)
             }
         })
 }
 
-fn backend_route_wide_scope_errors(route: &GRPCRoute, runtime: &ControllerRuntime) -> Vec<AcceptedError> {
-    let invalid = find_invalid_rule_indices(route, route.metadata.namespace.as_deref().unwrap_or("default"))
-        .into_iter()
-        .collect::<HashSet<_>>();
-    route
+fn backend_route_wide_scope_errors(
+    validation: &GrpcRuleValidation<'_>,
+    runtime: &ControllerRuntime,
+) -> Vec<AcceptedError> {
+    validation
+        .route
         .spec
         .rules
         .iter()
         .flatten()
         .enumerate()
-        .filter(|(index, _)| !invalid.contains(index))
+        .filter(|(index, _)| !validation.is_statically_invalid(*index))
         .filter_map(|(index, _)| {
-            backend_plugin_scope_invalid_reason(route, index, runtime, true).map(|message| {
+            backend_plugin_scope_invalid_reason(validation, index, runtime, true).map(|message| {
                 AcceptedError::UnsupportedValue {
                     message: format!("rules[{index}]: {message}"),
                 }

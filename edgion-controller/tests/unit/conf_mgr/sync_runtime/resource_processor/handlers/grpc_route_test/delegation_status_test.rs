@@ -174,6 +174,91 @@ fn assert_condition(condition: &Condition, status: &str, reason: &str) {
 // =====================================================================
 
 #[tokio::test]
+async fn mixed_rule_failures_recover_on_route_and_plugin_updates() {
+    use crate::conf_mgr::sync_runtime::resource_processor::handlers::EdgionPluginsHandler;
+    use crate::conf_mgr::sync_runtime::resource_processor::LocalRawStore;
+    use edgion_resources::EdgionPlugins;
+    use serde_json::json;
+
+    let h = Harness::new();
+    register_route_parent_gateway(&h.ctx, "infra", "gw");
+    let handler = Arc::new(EdgionPluginsHandler::new());
+    let processor = Arc::new(ResourceProcessor::<EdgionPlugins>::new(
+        "EdgionPlugins",
+        16,
+        handler.clone(),
+        h.ctx.runtime_arc().clone(),
+    ));
+    let raw = Arc::new(LocalRawStore::new());
+    processor.set_raw_store(raw.clone());
+    h.ctx.runtime().processor_registry.register(processor);
+    let plugin = |enabled: bool| -> EdgionPlugins {
+        serde_json::from_value(json!({
+            "metadata": {"namespace": "infra", "name": "jump"},
+            "spec": {"requestPlugins": [{"type": "RegionRoute", "enable": enabled,
+                "config": {"clusterRegionRef": {"name": "setting"}}}]}
+        }))
+        .unwrap()
+    };
+    raw.upsert("infra/jump".into(), Arc::new(plugin(true)));
+    let mut backend = plain_rule("pkg.Backend", "svc");
+    backend["backendRefs"][0]["filters"] = json!([{"type": "ExtensionRef",
+        "extensionRef": {"group": "edgion.io", "kind": "EdgionPlugins", "name": "jump"}}]);
+    let mut malformed = delegating_rule("pkg.Api", "t", "c");
+    malformed.as_object_mut().unwrap().remove("matches");
+    let mut invalid = plain_rule("pkg.Invalid", "svc");
+    invalid["matches"] = json!([{"method":{"type":"RegularExpression","method":"["}}]);
+    let sibling = plain_rule("pkg.Sibling", "svc");
+    h.apply(child("t", "c", &[("infra", "p")])).await;
+    h.drain().await;
+    let parent = h
+        .apply(root("infra", "p", json!([backend, malformed, invalid, sibling])))
+        .await;
+    let published: GRPCRoute = serde_json::from_value(serde_json::to_value(&parent).unwrap()).unwrap();
+    assert_eq!(published.spec.invalid_rule_indices, Some(vec![0, 1, 2]));
+    assert_eq!(published.spec.rules.unwrap().len(), 4);
+    assert_eq!(gateway_condition(&parent, "Accepted").unwrap().status, "True");
+    let partial = gateway_condition(&parent, "PartiallyInvalid").unwrap();
+    assert_condition(partial, "True", "RuleInvalid");
+    for reason in ["RegionRoute", "delegate-all", "invalid regular expression"] {
+        assert!(partial.message.contains(reason), "{}", partial.message);
+    }
+    h.drain().await;
+
+    // Repair only the plugin. Its receipt must wake the parent without
+    // clearing either the static or delegation error.
+    let fixed = Arc::new(plugin(false));
+    raw.upsert("infra/jump".into(), fixed.clone());
+    handler.on_change(fixed.as_ref(), &h.ctx).await;
+    assert_eq!(h.drain().await, BTreeSet::from(["infra/p".to_string()]));
+    let parent = h.reprocess("infra/p").await;
+    assert_eq!(parent.spec.invalid_rule_indices, Some(vec![1, 2]));
+    assert!(!gateway_condition(&parent, "PartiallyInvalid")
+        .unwrap()
+        .message
+        .contains("RegionRoute"));
+
+    let repaired = h
+        .apply(root(
+            "infra",
+            "p",
+            json!([
+                backend,
+                delegating_rule("pkg.Api", "t", "c"),
+                plain_rule("pkg.Valid", "svc"),
+                sibling
+            ]),
+        ))
+        .await;
+    assert!(h.drain().await.contains("t/c"));
+    assert!(repaired.spec.invalid_rule_indices.is_none());
+    assert!(gateway_condition(&repaired, "PartiallyInvalid").is_none());
+    assert_eq!(gateway_condition(&repaired, "Accepted").unwrap().status, "True");
+    let child = h.reprocess("t/c").await;
+    assert_condition(entry_condition(&child, "p", "Accepted"), "True", "DelegationAccepted");
+}
+
+#[tokio::test]
 async fn parent_partially_invalid_lists_only_own_malformed_rules_grpc() {
     let h = Harness::new();
     register_route_parent_gateway(&h.ctx, "infra", "gw");

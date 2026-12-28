@@ -12,13 +12,11 @@
 //! (or omitted) with a non-empty `service` and no `method`; a matchless
 //! delegating rule is invalid.
 
-use std::collections::HashSet;
-
 use super::super::delegation_graph::DelegatingRule;
+use super::grpc_route::GrpcRuleValidation;
 use super::route_delegation::{backend_selecting_plugin_of, ChildMatch, ChildRuleFacts, GrpcDelegationFacts};
 use crate::conf_mgr::ControllerRuntime;
-use edgion_resources::resources::grpc_route::{GRPCMethodMatchType, GRPCRoute, GRPCRouteRule};
-use edgion_resources::resources::refs::route_fields::GrpcRouteExtensionRefs;
+use edgion_resources::resources::grpc_route::{GRPCMethodMatchType, GRPCRouteRule};
 use edgion_resources::resources::route_delegation::{
     delegation_target_of_grpc_rule, standard_filter_mask_grpc, RouteKindName,
 };
@@ -26,7 +24,11 @@ use edgion_resources::resources::route_delegation::{
 /// Compute the route's delegation facts. An ordinary route (no delegating
 /// rule, no route-kind parentRef) costs one parentRef classification and one
 /// rule scan, and never reads the runtime.
-pub(super) fn grpc_delegation_facts(route: &GRPCRoute, runtime: &ControllerRuntime) -> GrpcDelegationFacts {
+pub(super) fn grpc_delegation_facts(
+    validation: &GrpcRuleValidation<'_>,
+    runtime: &ControllerRuntime,
+) -> GrpcDelegationFacts {
+    let route = validation.route();
     let route_ns = route.metadata.namespace.as_deref().unwrap_or("default");
     let mut facts = GrpcDelegationFacts::new(
         route.spec.parent_refs.as_deref(),
@@ -39,7 +41,6 @@ pub(super) fn grpc_delegation_facts(route: &GRPCRoute, runtime: &ControllerRunti
         return facts;
     };
 
-    let mut statically_invalid: Option<HashSet<usize>> = None;
     for (index, rule) in rules.iter().enumerate() {
         let target = match delegation_target_of_grpc_rule(rule, route_ns) {
             None => continue,
@@ -56,19 +57,14 @@ pub(super) fn grpc_delegation_facts(route: &GRPCRoute, runtime: &ControllerRunti
                 .push((index, format!("Invalid delegation reference: {error}")));
             continue;
         }
-        if let Some(plugin) = backend_selecting_plugin(route, index, runtime) {
+        if let Some(plugin) = backend_selecting_plugin(validation, index, runtime) {
             facts.backend_plugin_on_delegating_rule.push((
                 index,
                 format!("{plugin} selects the upstream and is valid only on terminal rules, not on a GRPCRoute delegation rule"),
             ));
             continue;
         }
-        let invalid = statically_invalid.get_or_insert_with(|| {
-            super::grpc_route::find_invalid_rule_indices(route, route_ns)
-                .into_iter()
-                .collect()
-        });
-        if inert || invalid.contains(&index) {
+        if inert || validation.is_statically_invalid(index) {
             continue;
         }
         facts.add_target(target, grpc_delegating_rule(rule));
@@ -120,8 +116,12 @@ pub(super) fn grpc_child_rules(rules: Option<&Vec<GRPCRouteRule>>) -> Vec<ChildR
 
 /// First enabled backend-selecting request plugin referenced by a rule-level
 /// EdgionPlugins ExtensionRef of rule `index`.
-fn backend_selecting_plugin(route: &GRPCRoute, index: usize, runtime: &ControllerRuntime) -> Option<&'static str> {
-    let references = GrpcRouteExtensionRefs::from_route(route).ok()?;
+fn backend_selecting_plugin(
+    validation: &GrpcRuleValidation<'_>,
+    index: usize,
+    runtime: &ControllerRuntime,
+) -> Option<&'static str> {
+    let references = validation.references()?;
     references
         .authored()
         .filter(|field| field.slot().rule() == index && field.slot().backend().is_none())

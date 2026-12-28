@@ -5,12 +5,41 @@ use crate::conf_mgr::ControllerRuntime;
 use serde_json::json;
 use std::sync::Arc;
 
-fn find_controller_invalid_rule_indices(
-    route: &GRPCRoute,
-    route_namespace: &str,
-    runtime: &ControllerRuntime,
-) -> Vec<usize> {
-    find_controller_invalid_rule_indices_with(route, route_namespace, runtime, &grpc_delegation_facts(route, runtime))
+thread_local! {
+    static STATIC_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn find_invalid_rule_indices(route: &GRPCRoute, route_ns: &str) -> Vec<usize> {
+    STATIC_SCANS.set(STATIC_SCANS.get() + 1);
+    super::scan_static_rules(route, route_ns)
+}
+
+#[tokio::test]
+async fn static_scans_are_bounded_per_grpc_validation_phase() {
+    let ctx = make_ctx();
+    let handler = GrpcRouteHandler::default();
+    let mut scans = Vec::new();
+    for delegated in [false, true] {
+        for count in [1, 16] {
+            let rule = if delegated {
+                json!({"matches":[{"method":{"service":"pkg.Api"}}],
+                    "backendRefs":[{"group":"gateway.networking.k8s.io","kind":"GRPCRoute","name":"child"}]})
+            } else {
+                json!({"matches":[{"method":{"type":"RegularExpression","method":"^List.*$"}}]})
+            };
+            let route = route_with_rules(json!(vec![rule; count]));
+            STATIC_SCANS.set(0);
+            let ProcessResult::Continue(mut parsed) = handler.parse(route, &ctx).await else {
+                panic!("expected route to reach status validation");
+            };
+            let parse_scans = STATIC_SCANS.replace(0);
+            handler.update_status(&mut parsed, &ctx, &[]);
+            let status_scans = STATIC_SCANS.replace(0);
+            scans.push((parse_scans, status_scans));
+        }
+    }
+    // Ordinary parse skips static checks. Delegation and status each need one scan.
+    assert_eq!(scans, [(0, 1), (0, 1), (1, 1), (1, 1)]);
 }
 
 #[tokio::test]
@@ -250,24 +279,48 @@ async fn backend_waf_is_controller_invalid_and_registered_for_requeue() {
     }))
     .expect("GRPCRoute fixture must deserialize");
 
+    let validation = GrpcRuleValidation::new(&route);
+    let facts = grpc_delegation_facts(&validation, ctx.runtime());
     assert_eq!(
-        find_controller_invalid_rule_indices(&route, "apps", ctx.runtime()),
+        find_controller_invalid_rule_indices_with(&validation, ctx.runtime(), &facts),
         vec![0]
     );
-    assert!(backend_plugin_scope_invalid_reason(&route, 0, ctx.runtime(), false)
-        .unwrap()
-        .contains("cannot contain WAF"));
-    let accepted = backend_route_wide_scope_errors(&route, ctx.runtime());
+    assert!(
+        backend_plugin_scope_invalid_reason(&validation, 0, ctx.runtime(), false)
+            .unwrap()
+            .contains("cannot contain WAF")
+    );
+    let accepted = backend_route_wide_scope_errors(&validation, ctx.runtime());
     assert_eq!(accepted.len(), 1);
     assert_eq!(accepted[0].reason(), condition_reasons::UNSUPPORTED_VALUE);
     assert!(accepted[0].message().contains("rules[0]"));
 
-    GrpcRouteHandler::register_plugin_refs(&route, &ctx);
+    GrpcRouteHandler::register_plugin_refs(&validation, &ctx);
     let route_ref = GrpcRouteHandler::create_resource_ref(&route);
     assert_eq!(
         ctx.runtime().plugin_ref_mgr.get_dependencies(&route_ref.key()),
         vec!["apps/waf".to_string()]
     );
+}
+
+#[tokio::test]
+async fn static_error_retains_backend_receipt_without_reporting_waf_scope() {
+    let ctx = make_ctx_with_raw_waf("default", "waf");
+    let route = route_with_rules(json!([{
+        "filters": [{"type": "ExtensionRef"}],
+        "backendRefs": [{"name": "svc", "port": 80, "filters": [{
+            "type": "ExtensionRef",
+            "extensionRef": {"group": "edgion.io", "kind": "EdgionPlugins", "name": "waf"}
+        }]}]
+    }]));
+    let validation = GrpcRuleValidation::new(&route);
+    assert!(validation.is_statically_invalid(0));
+    assert!(backend_plugin_scope_invalid_reason(&validation, 0, ctx.runtime(), false).is_none());
+    assert_eq!(
+        ctx.runtime().plugin_ref_mgr.get_dependencies(&validation.root.key()),
+        vec!["default/waf"]
+    );
+    assert!(backend_route_wide_scope_errors(&validation, ctx.runtime()).is_empty());
 }
 
 #[tokio::test]
@@ -953,7 +1006,7 @@ async fn extension_owner_default_and_invalid_status_paths_never_create_forged_de
     let ctx = make_ctx();
     let mut route: GRPCRoute = serde_json::from_value(serde_json::json!({"metadata":{"name":"extension-owner"},"spec":{"rules":[{"filters":[{"type":"ExtensionRef","extensionRef":{"group":"edgion.io","kind":"EdgionPlugins","name":"rule","resolvedNamespace":"forged"}}],"backendRefs":[{"name":"service","port":80,"filters":[{"type":"ExtensionRef","extensionRef":{"group":"edgion.io","kind":"EdgionPlugins","name":"backend"}}]}]}]}})).unwrap();
     let owner = GrpcRouteHandler::create_resource_ref(&route);
-    GrpcRouteHandler::register_plugin_refs(&route, &ctx);
+    GrpcRouteHandler::register_plugin_refs(&GrpcRuleValidation::new(&route), &ctx);
     let mut keys = ctx.runtime().plugin_ref_mgr.get_dependencies(&owner.key());
     keys.sort();
     assert_eq!(keys, vec!["default/backend", "default/rule"]);
@@ -970,7 +1023,7 @@ async fn extension_owner_default_and_invalid_status_paths_never_create_forged_de
         .get_dependencies(&invalid_owner.key())
         .is_empty());
     assert!(route.spec.resolved_listeners.is_none());
-    GrpcRouteHandler::register_plugin_refs(&route, &ctx);
+    GrpcRouteHandler::register_plugin_refs(&GrpcRuleValidation::new(&route), &ctx);
     assert!(ctx
         .runtime()
         .plugin_ref_mgr
@@ -979,7 +1032,7 @@ async fn extension_owner_default_and_invalid_status_paths_never_create_forged_de
     for bad in ["", "bad/name"] {
         route.metadata.namespace = None;
         route.metadata.name = Some(bad.into());
-        GrpcRouteHandler::register_plugin_refs(&route, &ctx);
+        GrpcRouteHandler::register_plugin_refs(&GrpcRuleValidation::new(&route), &ctx);
         assert!(ctx
             .runtime()
             .plugin_ref_mgr
@@ -1009,7 +1062,7 @@ async fn grpc_rule_transcoder_priority_precedes_backend_waf_and_request_id() {
     for enabled in [true, false, true] {
         let plugins:EdgionPlugins=serde_json::from_value(json!({"metadata":{"namespace":"apps","name":"bundle"},"spec":{"waf":{"policyRef":{"name":"policy"}},"requestPlugins":[{"type":"RequestId","config":{}},{"type":"GrpcJsonTranscoder","enable":enabled,"config":{"descriptor":{"type":"configMapRef","name":"descriptor","key":"proto"},"services":["test.TestService"]}}]}})).unwrap();
         raw.upsert("apps/bundle".into(), Arc::new(plugins));
-        let error = backend_plugin_scope_invalid_reason(&route, 0, &runtime, false).unwrap();
+        let error = backend_plugin_scope_invalid_reason(&GrpcRuleValidation::new(&route), 0, &runtime, false).unwrap();
         assert_eq!(
             error,
             if enabled {

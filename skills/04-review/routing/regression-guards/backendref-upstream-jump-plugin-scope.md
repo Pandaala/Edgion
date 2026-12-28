@@ -39,22 +39,50 @@ classification when compiling enabled request filters, including shared entry
 bundles. `ExtensionRefFilter` checks it on the backend-scoped path before
 request execution; its silent resolution path uses the same boundary.
 
-This restriction concerns only the five in-tree plugins that call
-`PluginSession::set_upstream_jump`. It does not prohibit ordinary backendRef
+The shared jump classification also includes `GraphqlOperationRouter`.
+Its stricter [HTTPRoute rule contract](graphql-operation-router-declared-backends.md)
+is checked before the generic jump check in `route_utils.rs`. At backendRef
+scope it invalidates only the affected rule. This does not prohibit ordinary backendRef
 request or response filters, and it does not infer that arbitrary DSL or Wasm
 behavior publishes a jump. A new jump publisher must join the shared
 classification and the scope tests.
 
+## GRPCRoute validation cost
+
+Controller `handlers/grpc_route.rs` used to run `find_invalid_rule_indices`
+over the whole route inside each per-rule plugin check, even without filters.
+Each parse and status pass now creates its own `GrpcRuleValidation` borrowing
+one immutable route. Delegation, route-wide scope, per-rule classification and
+status diagnostics share the lazy, sorted static indices and ExtensionRef view.
+Ordinary parse skips the static scan. Never carry the view between updates.
+
+Register valid dependencies before the static-invalid return. Keep delegation
+and plugin failures out of static membership so diagnostic priority and
+route-wide WAF/RequestId checks are preserved. Publish the sorted union in
+`spec.invalid_rule_indices`. Authored field filtering still visits other rules,
+so the scan bound does not establish linear total runtime. Re-evaluate if rule
+mutation, dependency registration or plugin inspection moves between phases.
+
 ## Verification and re-evaluation
 
-The focused Controller test covers each of the five types as enabled and
+The focused Controller test covers each of the original five types as enabled and
 disabled. The Gateway test checks that a compiled jump publisher is rejected
 through a backend-scoped ExtensionRef. HTTPRoute and GRPCRoute two-rule status
-tests guard sibling preservation. Live hot-reload coverage remains tracked
-in `tasks/todo/backendref-upstream-jump-scope-dynamic-coverage.md`. Re-evaluate if backendRef filters move
+tests guard sibling preservation. Re-evaluate if backendRef filters move
 before backend selection, a bounded late-selection lifecycle is designed, or
 another plugin gains the jump setter.
+
+For IMPROVE-CONTROLLER-01, the pre-fix test counter measured 5 and 50 full
+static scans per status pass for one and 16 ordinary rules. Delegating routes
+used 5 and 35 scans during parse and 6 and 51 during status. After the fix,
+`cargo test -p edgion-controller --lib grpc_route` passed all 64 tests.
+`static_scans_are_bounded_per_grpc_validation_phase` confirmed zero ordinary
+parse scans, one delegation parse scan and one status scan at both sizes.
+The mixed-rule test exercises plugin-driven
+requeue, partial status, serialized indices, delegation repair and child
+requeue. These are in-process checks, not live hot-reload or latency measurements.
 
 ## Resolution references
 
 - `define-backendref-upstream-selection-plugin-semantics` — reject upstream-jump plugins at backendRef scope.
+- `IMPROVE-CONTROLLER-01` — reuse static GRPCRoute validation within each Controller phase.
