@@ -188,7 +188,51 @@ spec:
 | `spec.to[].group` | String | 目标资源的 API group。`Secret` 和 `Service` 等核心资源使用 `""`（空字符串） |
 | `spec.to[].kind` | String | 目标资源的类型，可选搭配 `name` 字段限定到单个对象 |
 
-> 核心 API group（Secret、Service、ConfigMap）是空字符串 `""`，而非 `core`。
+## 资源引用默认值 {#reference-defaults}
+
+Kubernetes 核心 API 组用空字符串 `""` 表示。省略 `group` 时，默认值取决于字段。
+原生 Gateway API 字段不把字面值 `core` 当作空组。例如，在 HTTPRoute 的 Service
+后端上写 `group: core` 会导致 `ResolvedRefs=False`，原因为 `InvalidKind`。选中该后端的请求会收到 HTTP 500。
+
+| 引用字段 | 省略 `group` / `kind` 时的默认值或必填值 | Namespace |
+|---|---|---|
+| Route 的 `backendRefs[]`、RequestMirror 的 `backendRef`（包括插件形式） | 默认 `""` / `Service` | 默认使用声明引用的 Route 或插件所在的 Namespace |
+| Route 的 `parentRefs[]` | 默认 `gateway.networking.k8s.io` / `Gateway` | 默认与 Route 相同 |
+| Gateway 的 `allowedRoutes.kinds[]` | 默认 `gateway.networking.k8s.io`，必填 `kind` | 由 `allowedRoutes.namespaces` 控制 |
+| Route 的 `extensionRef` | 必填 `edgion.io` / `EdgionPlugins` | 仅限 Route 所在的 Namespace |
+| Gateway 监听器的 `certificateRefs[]` 和 `spec.tls.backend.clientCertificateRef` | 默认 `""` / `Secret` | 默认与 Gateway 相同 |
+| Gateway 前端 TLS 的 `validation.caCertificateRefs[]`（默认配置和 `perPort`） | 必填 `""` 和 `Secret` 或 `ConfigMap` | 默认与 Gateway 相同 |
+| BackendTLSPolicy 的 `targetRefs[]` 和 `validation.caCertificateRefs[]` | 两项均必填，核心资源用 `""` | 仅限策略所在的 Namespace |
+| GatewayClass 的 `parametersRef` | 必填 `edgion.io` / `EdgionGatewayConfig` | 集群级资源，省略 `namespace` |
+| ReferenceGrant 的 `from[]` 和 `to[]` | 两项均必填，精确匹配 | `from[].namespace` 必填，目标位于授权所在的 Namespace |
+| EdgionTls 的 `secretRef`、`clientAuth.caSecretRef` 和 EdgionAcme 的 `privateKeySecretRef`、`externalAccountBinding.keySecretRef` | 默认 `""` / `Secret`，拒绝 `core` | 默认与声明引用的资源相同 |
+
+Edgion 的 ExtensionRef 只支持 `edgion.io` 组中的自定义资源 `EdgionPlugins`，空组无法指向该资源。
+ReferenceGrant 按目标的实际 API 组匹配。即使引用字段接受 `core` 别名，授权访问 Secret、Service 或 ConfigMap 时也必须写 `to[].group: ""`。
+
+### 接受 `group: core` 的自定义字段
+
+只有下表列出的字段在引用核心资源时允许用小写 `core` 代替 `""`。建议统一写 `""`。
+Secret 引用的 `kind` 默认为 `Secret`，Service 目标的 `kind` 默认为 `Service`，策略的 `targetRefs[]` 除外。
+插件字段路径从插件的 `config` 开始。表中的 TLS 配置块仅指其下的
+`validation.caCertificateRefs[]`（必填 `kind`）和 `clientCertificateRef`（默认 `Secret`）。
+
+| 资源或插件 | 支持别名的字段 |
+|---|---|
+| EdgionBackend | `spec.ai.credentialPool.credentials[].secretRef` |
+| LinkSys 凭据（相对于 `spec.config`） | Redis、etcd、Elasticsearch、OTLP 的 `auth.secretRef`，Redis 的 `topology.sentinel.auth.secretRef`，Kafka 的 `sasl.password.secretRef`，OAuth2 的 `provider.clientAuthentication.activeSecretRef` 和 `provider.clientAuthentication.previousSecretRef` |
+| LinkSys 服务和 TLS（相对于 `spec.config`） | Webhook 的 Service `target`，支持 TLS 的连接器的 `tls`、HTTP DNS 的 `connection.tls`、OAuth2 的 `provider.tls`。CA 仅支持 Secret |
+| EdgionPlugins 认证 | BasicAuth、KeyAuth、HmacAuth 的 `secretGroups[].secretRefs[]`，JwtAuth 的 `issuerGroups[].secretRefs[]`，HeaderCertAuth 的 `caSecretRefs[]`，Csrf 和 JweDecrypt 的 `secretRef` |
+| EdgionPlugins 凭据和条件 | OpenidConnect 的 `clientSecretRef` 和 `sessionSecretRef`，LdapAuth 的 `bindPasswordRef`，CredentialInjector 的 `credentialRef`（仅 Secret），`secretMatch` 条件的 `secretRef` 和 `hmacAuth` 条件的 `secretGroups[].secretRefs[]` |
+| EdgionPlugins 服务和 TLS | OpenidConnect、LdapAuth 的 `tls`，ExtProc 的 `grpcService.tls`，ForwardAuth、Guardrail 的 Service `target` 和 `tls`，AiGuard 的 `evaluator.target`（Service）和 `evaluator.tls` |
+| HTTPRoute 自定义内联 ForwardAuth（仅文件和 etcd） | 规则或后端过滤器的 `externalAuth.target`（Service）和 `externalAuth.tls`。Kubernetes 中请使用 EdgionPlugins |
+| EdgionConfigData 的 WasmArtifact（相对于 `spec.data.config.source`） | `urlSecretRef`、`fetch.authHeaderSecretRef`、`oci.pullSecretRef`、`fetch.tls` |
+| EdgionBackendTrafficPolicy | `spec.targetRefs[]`（仅 Service，必填 `kind`）和 `spec.healthCheck.active.tls`，均限策略所在的 Namespace |
+| EdgionGatewayConfig | `spec.outboundTls`，必须指定目标 `namespace` |
+
+这些字段省略 `group` 时默认为空组。除表中另有说明外，省略 `namespace` 时使用声明引用的资源所在的 Namespace。
+别名不改变跨 Namespace 访问权限。CredentialInjector 的 `credentialRef` 引用 LinkSys，或策略的 `targetRefs[]` 引用 EdgionBackend 时，仍须明确指定 `group: edgion.io` 和对应的 `kind`。
+对于类型固定且没有 `group` 字段的引用（如 `redisRef`），请沿用该字段的语法。
 
 ## 安全建议
 

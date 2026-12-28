@@ -274,6 +274,12 @@ def parse_local_final(text):
 
 def parse_scope_exceptions(text, project_root, canonical, covered):
     allowed_reasons = {
+        "gateway_tls_grant_fixture": {
+            "scope": ("dynamic", "GatewayTlsReferenceGrant"),
+            "path": "edgion-tests/src/client/dynamic/scenarios/gateway_tls_reference_grant.rs",
+            "symbol": "GatewayTlsReferenceGrant",
+            "tokens": ("edgion-tests/certs/mtls/fv-server.key", "client-ca.crt", "tls-grant-material"),
+        },
         "named_endpoint_slice_fixture": {
             "scope": ("dynamic", "ServiceSliceSourceIndex"),
             "path": "edgion-tests/integration/scripts/integration/test_service_slice_source_index.py",

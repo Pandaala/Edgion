@@ -66,7 +66,7 @@ requestPlugins:
 |-------|------|---------|-------------|
 | `credentialRef.name` | String | none | Required Secret or LinkSys name. |
 | `credentialRef.namespace` | String | plugin namespace | Referenced object namespace. A cross-namespace reference requires a matching `ReferenceGrant`. |
-| `credentialRef.group` | String | empty core API group | Omitted or empty selects the empty Kubernetes core API group; this group supports kind `Secret`. This Edgion field also accepts literal `core` for Secrets. A LinkSys credential source requires exact group `edgion.io` and kind `LinkSys`. |
+| `credentialRef.group` | String | `""` | For a Secret, omit or set to `""` or `core`. LinkSys requires `edgion.io`. See [resource reference defaults](../../../../ops-guide/infrastructure/reference-grant.md#reference-defaults). |
 | `credentialRef.kind` | String | `Secret` | `Secret` (core group) or explicit `LinkSys` (group `edgion.io`). Omitting kind still means `Secret`; group alone never infers `LinkSys`. |
 | `target.type` | `Bearer` or `Header` | `Bearer` | Selects the upstream header shape. |
 | `target.name` | String | none | Required only for `Header`. Header names used for routing, framing, forwarding, cookies, or hop-by-hop behavior are rejected. |

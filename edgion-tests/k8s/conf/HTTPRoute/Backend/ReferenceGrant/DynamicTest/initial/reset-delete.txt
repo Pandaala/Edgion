@@ -1,0 +1,4 @@
+httproutes.gateway.networking.k8s.io/edgion-default/route-grant-first
+httproutes.gateway.networking.k8s.io/edgion-test/route-grant-source
+httproutes.gateway.networking.k8s.io/edgion-test/route-grant-target
+referencegrants.gateway.networking.k8s.io/edgion-backend/route-grant-dynamic

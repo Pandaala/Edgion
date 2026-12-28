@@ -1,0 +1,13 @@
+# phase	namespace	service	port	expected_count
+absent	edgion-backend	route-grant-a	30002	1
+absent	edgion-backend	route-grant-b	30002	1
+allowed	edgion-backend	route-grant-a	30002	1
+allowed	edgion-backend	route-grant-b	30002	1
+invalid	edgion-backend	route-grant-a	30002	1
+invalid	edgion-backend	route-grant-b	30002	1
+revoked	edgion-backend	route-grant-a	30002	1
+revoked	edgion-backend	route-grant-b	30002	1
+switched-source	edgion-backend	route-grant-a	30002	1
+switched-source	edgion-backend	route-grant-b	30002	1
+switched-target	edgion-backend	route-grant-a	30002	1
+switched-target	edgion-backend	route-grant-b	30002	1

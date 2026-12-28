@@ -361,10 +361,11 @@ impl OwnedTarget {
         // Only these private contracts are selected by the finite owning visitors.
         // CredentialInjector's LinkSys branch remains an exact non-core target.
         let native = matches!(contract, FieldContract::NativeSecret | FieldContract::NativeCa);
-        let group = if !native
-            && contract != FieldContract::StrictSecret
-            && group == "core"
-            && matches!(kind, "Secret" | "ConfigMap")
+        let group = if matches!(
+            contract,
+            FieldContract::CustomSecret | FieldContract::CustomCa | FieldContract::CustomCredential
+        ) && matches!(kind, "Secret" | "ConfigMap")
+            && is_core_api_group(group)
         {
             ""
         } else {

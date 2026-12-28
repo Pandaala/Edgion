@@ -162,8 +162,8 @@ secretRef:
 |-----------|------|---------|-------------|
 | `name` | String | **Required** | Name of the Secret to read credentials from. |
 | `namespace` | String | LinkSys namespace | Namespace of the Secret. Cross-namespace references require a `ReferenceGrant`. |
-| `group` | String | `""` (core) | API group of the referenced object. Reserved for future non-Secret sources; leave unset. |
-| `kind` | String | `Secret` | Kind of the referenced object. Reserved for future non-Secret sources; leave unset. |
+| `group` | String | `""` (core) | Omit or set to `""`. LinkSys `secretRef` also accepts `core`. See [resource reference defaults](./reference-grant.md#reference-defaults). |
+| `kind` | String | `Secret` | Omit or set to `Secret`. |
 
 Cross-namespace references (where `namespace` differs from the LinkSys resource's own namespace) require a Gateway API `ReferenceGrant` permitting `Secret` in the target namespace. Without it, the status reports `ResolvedRefs=False/RefNotPermitted`. See [Cross-Namespace Reference](./reference-grant.md).
 

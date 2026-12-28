@@ -46,7 +46,7 @@ count while their attempts finish. The cleaner removes idle generations on its n
 ### `kind` field
 
 - When `kind` is not specified, it defaults to `Service`.
-- The API group must be omitted or empty; literal `core` and pseudo kinds such as `ServiceExternalName` are unsupported.
+- Omit `group` or set it to `""`. Literal `core` and pseudo kinds such as `ServiceExternalName` are unsupported here. See [resource reference defaults](../../../ops-guide/infrastructure/reference-grant.md#reference-defaults).
 - For HTTP/gRPC, an actual Service with `spec.type: ExternalName` selects DNS behavior. Keep `kind: Service` (or omit it), and declare a valid Service port.
 - Its `edgion.io/dns-resolution-mode` annotation selects how the hostname is resolved (see [ExternalName resolution](#externalname-resolution)); without it the EdgionGatewayConfig `dnsResolver.endpointTable` default applies.
 - The selected Service generation supplies its hostname, port and protocol throughout one attempt; later attempts use the current generation. BackendTLSPolicy absence remains plaintext even on port 443.

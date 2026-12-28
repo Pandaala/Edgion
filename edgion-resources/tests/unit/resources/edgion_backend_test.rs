@@ -294,10 +294,16 @@ fn credential_secret_ref_enforces_core_secret_identity() {
 
     let mut value = ai_spec(AiProvider::OpenAI);
     let secret_ref = &mut value.credential_pool.credentials[0].credential.secret_ref;
-    secret_ref.group = Some("core".to_string());
     secret_ref.kind = Some("Secret".to_string());
     secret_ref.namespace = Some("credential-ns".to_string());
-    assert!(value.validate().is_ok());
+    for group in [None, Some(""), Some("core"), Some("Core"), Some(" core")] {
+        value.credential_pool.credentials[0].credential.secret_ref.group = group.map(str::to_owned);
+        assert_eq!(
+            value.validate().is_ok(),
+            matches!(group, None | Some("" | "core")),
+            "{group:?}"
+        );
+    }
 }
 
 #[test]

@@ -19,6 +19,7 @@ pub fn is_standard_service(group: Option<&str>, kind: Option<&str>) -> bool {
 }
 
 use super::{ObjectIdentity, ReferenceError, ResourceScope};
+use crate::resources::common::{is_core_api_group, ServiceBackendKind};
 use crate::resources::http_route::{BackendObjectReference, HTTPBackendRef, EDGION_API_GROUP, GATEWAY_API_GROUP};
 use crate::resources::{GRPCBackendRef, TCPBackendRef, TLSBackendRef, UDPBackendRef};
 
@@ -62,7 +63,6 @@ pub(crate) fn managed_http_service_target<'a>(
     wire: &'a crate::resources::common::external_http::WebhookServiceRef,
     owner_namespace: &'a str,
 ) -> Result<ObjectIdentity<'a>, ReferenceError> {
-    use crate::resources::common::{is_core_api_group, ServiceBackendKind};
     if !is_core_api_group(wire.group.as_deref().unwrap_or_default())
         || !matches!(
             ServiceBackendKind::from_kind(wire.kind.as_ref()),
@@ -209,9 +209,11 @@ impl BackendTLSPolicyTargetRef {
 impl PolicyTargetRef {
     // The finite custom policy target field permits lowercase core convenience.
     fn canonical_group(&self) -> &str {
-        match self.group.as_deref() {
-            None | Some("core") => "",
-            Some(group) => group,
+        let group = self.group.as_deref().unwrap_or_default();
+        if is_core_api_group(group) {
+            ""
+        } else {
+            group
         }
     }
     pub fn target_kind(&self) -> Result<PolicyTargetKind, String> {

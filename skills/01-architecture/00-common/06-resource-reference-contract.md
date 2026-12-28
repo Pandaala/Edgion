@@ -38,15 +38,9 @@ Rules for new code:
   group as core; it does not define the literal string `core` as an alias.
 - `is_core_api_group` (`edgion-resources/src/resources/common/mod.rs`) accepts
   `""` and `"core"` and is only for the finite custom convenience fields below.
-  Native Gateway API fields never use it. The same alias is also applied inline
-  (not yet through that helper; see the
-  [follow-up todo](../../../tasks/todo/resource-reference-contract-follow-ups.md)):
-  `OwnedTarget::prepare_in_namespace` for custom Secret/ConfigMap fields in
-  `edgion-resources/src/resources/refs/owned.rs`,
-  `PolicyTargetRef::canonical_group` in
-  `edgion-resources/src/resources/refs/targets.rs`, and the EdgionBackend
-  `secret_ref_validation_errors` check in
-  `edgion-resources/src/resources/edgion_backend.rs`.
+  Native Gateway API fields never use it. Custom Secret/ConfigMap preparation,
+  policy target keys and EdgionBackend credential validation share this
+  predicate. Field owners still select the supported kind and scope.
 - Literal `core` on a native field is structurally admitted by the CRD (it is a
   syntactically valid group) and then rejected at runtime: for a backendRef the
   rule reports `ResolvedRefs=False/InvalidKind` and the slot keeps its weighted
@@ -116,7 +110,7 @@ Only these custom fields accept literal `core` as the empty group:
   JweDecrypt `secretRef`, OpenidConnect `clientSecretRef`/`sessionSecretRef`,
   LdapAuth `bindPasswordRef`,
   CredentialInjector `credentialRef` (Secret branch only), plus SecretMatch and
-  HmacMatch condition leaves in their bounded ConditionSet contexts. Source and
+  HmacAuth condition leaves in their bounded ConditionSet contexts. Source and
   default namespace is the owning EdgionPlugins / LinkSys / EdgionBackend.
 - **EdgionConfigData** owns WasmArtifact `source.urlSecretRef`, `source.fetch.authHeaderSecretRef`, `source.fetch.tls` CA/client references and `source.oci.pullSecretRef`. EdgionPlugins binds only `artifactRefs` for Wasm source selection. Each reference defaults to its own owner namespace.
 - **TLS** (`T.validation.caCertificateRefs[]`, `T.clientCertificateRef`):
@@ -132,6 +126,10 @@ Only these custom fields accept literal `core` as the empty group:
   `target`, AiGuard `evaluator.target` (omitted namespace = owning resource
   namespace; no Service ReferenceGrant check), EdgionBackendTrafficPolicy
   `targetRefs[]` (core Service branch only; EdgionBackend exact).
+- **Internal HTTPRoute authentication**: the FS/etcd Edgion ForwardAuth shape
+  of rule and backend `externalAuth` filters uses the same Service `target`
+  and `tls` profiles as ForwardAuth. The declaring route owns the references.
+  This does not enable [native ExternalAuth](../05-resources/04-http-route.md#internal-edgion-externalauth-material).
 
 ## Fixed identities
 
@@ -262,9 +260,9 @@ attachment slots become fail-closed sentinels); its unit and integration
 verification is recorded in
 [gw-core-02b](../../04-review/plugin-runtime/regression-guards/scoped-policy-runtime-publication.md#malformed-gateway-level-and-egc-global-references-fail-closed-gw-core-02b),
 but no independent review of that change is recorded. The contract task closed
-on 2026-11-12. Unmet documentation, permanent dynamic-scenario and
-alias-consolidation items are tracked in the
-[follow-up todo](../../../tasks/todo/resource-reference-contract-follow-ups.md).
+on 2026-11-12. Subsequent work added the
+[operator reference tables and shared alias guard](../../04-review/resources/regression-guards/core-group-reference-defaults.md)
+and [dynamic authorization checks](../../04-review/handler-requeue/regression-guards/reference-grant-dependency-before-authorization.md#dynamic-authorization-checks).
 
 ## Resolution references
 

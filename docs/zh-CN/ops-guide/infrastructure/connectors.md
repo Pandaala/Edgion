@@ -145,8 +145,8 @@ secretRef:
 |------|------|--------|------|
 | `name` | String | **必填** | 读取凭据的 Secret 名称。 |
 | `namespace` | String | LinkSys 所在命名空间 | Secret 所在命名空间。跨命名空间引用需要 `ReferenceGrant`。 |
-| `group` | String | `""`（core） | 被引用对象的 API group，留空即可。 |
-| `kind` | String | `Secret` | 被引用对象的类型，留空即可。 |
+| `group` | String | `""`（core） | 省略或写 `""`。LinkSys 的 `secretRef` 也接受 `core`，详见[资源引用默认值](./reference-grant.md#reference-defaults)。 |
+| `kind` | String | `Secret` | 省略或写 `Secret`。 |
 
 当 `namespace` 与 LinkSys 资源所在命名空间不同时（跨命名空间引用），需要在目标命名空间创建允许 `Secret` 引用的 Gateway API `ReferenceGrant`。否则状态报告 `ResolvedRefs=False/RefNotPermitted`。详见[跨命名空间引用](./reference-grant.md)。
 

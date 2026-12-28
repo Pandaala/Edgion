@@ -1881,6 +1881,10 @@ run_all_tests() {
                     run_test "Gateway_TLS_NoHostnameListener" "${EDGION_TEST_CLIENT_BIN} -g -r Gateway -i TLS/NoHostnameListener" || test_failed=true
                     run_test "Gateway_FrontendValidation" "${EDGION_TEST_CLIENT_BIN} -g -r Gateway -i FrontendValidation" || test_failed=true
                     run_test "Gateway_PortConflict" "${EDGION_TEST_CLIENT_BIN} -g -r Gateway -i PortConflict" || test_failed=true
+                elif [ "$G_ITEM" = "ReferenceGrant" ]; then
+                    for scenario in RouteReferenceGrant GatewayTlsReferenceGrant; do
+                        run_test "Dyn_${scenario}" "${EDGION_TEST_CLIENT_BIN} -g --dynamic-scenario ${scenario}" || test_failed=true
+                    done
                 elif [[ "$G_ITEM" =~ ^(SharedHttpPolicyAdmission|RetainedListenerHandles|WafDynamic|AcmeGatewayRefOwnership)$ ]]; then
                     run_test "Dyn_${G_ITEM}" \
                         "${EDGION_TEST_CLIENT_BIN} -g --dynamic-scenario ${G_ITEM}" || test_failed=true
@@ -2745,6 +2749,8 @@ main() {
                 suites="${base_suites},EdgionPlugins/base,EdgionPlugins/Waf/DynamicTest"
             elif [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "SharedHttpPolicyAdmission" ]; then
                 suites="${base_suites},TCPRoute/Basic,Gateway/SharedHttpPolicyAdmission"
+            elif [ "$G_RESOURCE/$G_ITEM" = "Gateway/ReferenceGrant" ]; then
+                suites="${base_suites},EdgionPlugins/base,Gateway/FrontendValidation,Gateway/TLS/BackendTLSGatewayCert,HTTPRoute/Backend/BackendTLS"
             elif [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "TLS/BackendTLS" ]; then
                 suites="${base_suites},HTTPRoute/Backend/BackendTLS"
             elif [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "TLS/BackendTLSSAN" ]; then
@@ -3044,6 +3050,7 @@ main() {
         || { [ "$G_RESOURCE" = "HTTPRoute" ] && { [ "$G_ITEM" = "Backend/InformationalRetry" ] || [ "$G_ITEM" = "Transport" ] || [ "$G_ITEM" = "MetricsLifetime" ]; }; } \
         || { [ "$G_RESOURCE" = "HTTPRoute" ] && [ "$G_ITEM" = "Backend/DnsResolution" ] && { [ "$suites" = "base,HTTPRoute/Basic,HTTPRoute/Backend/DnsResolution" ] || [ "$suites" = "base,HTTPRoute/Basic,HTTPRoute/Backend/DnsResolution,HTTPRoute/Backend/DnsResolutionFlap/DynamicTest" ]; }; } \
         || { [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "WafDynamic" ]; } \
+        || [ "$G_RESOURCE/$G_ITEM" = "Gateway/ReferenceGrant" ] \
         || { [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "SharedHttpPolicyAdmission" ] && [ "$suites" = "base,HTTPRoute/Basic,TCPRoute/Basic,Gateway/SharedHttpPolicyAdmission" ]; } \
         || { [ "$G_RESOURCE" = "Gateway" ] && [ "$G_ITEM" = "RetainedListenerHandles" ] && [ "$suites" = "base,HTTPRoute/Basic,Gateway/RetainedListenerHandles" ]; } \
         || { [ "$G_RESOURCE" = "EdgionPlugins" ] && { [ "$G_ITEM" = "Wasm" ] || [ "$G_ITEM" = "BodyPlugins" ] || [ "$G_ITEM" = "Csrf" ]; } && [ "$suites" = "base,HTTPRoute/Basic,EdgionPlugins/base,EdgionPlugins/${G_ITEM}" ]; } \

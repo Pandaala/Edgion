@@ -41,7 +41,7 @@ Gateway 在集成测试模式下提供调试接口 `/api/v1/debug/store-stats`�
 ### kind 字段
 
 - 未指定 `kind` 时，默认为 `Service`。
-- API 组必须省略或为空；字面值 `core` 和 `ServiceExternalName` 等伪类型不受支持。
+- 省略 `group` 或写 `""`。此处不支持字面值 `core` 和 `ServiceExternalName` 等伪类型。详见[资源引用默认值](../../../ops-guide/infrastructure/reference-grant.md#reference-defaults)。
 - HTTP/gRPC 根据实际 Service 的 `spec.type: ExternalName` 选择 DNS 行为，引用仍使用 `kind: Service`（或省略），且必须声明有效的 Service 端口。
 - `edgion.io/dns-resolution-mode` 决定主机名如何解析（见 [ExternalName 解析](#externalname-解析)）；未设置时使用 EdgionGatewayConfig `dnsResolver.endpointTable` 的全局默认值。
 - 一次连接尝试中的主机名、端口和协议来自同一 Service 版本；后续尝试重新读取当前版本。缺少 BackendTLSPolicy 时，即使端口为 443 也保持明文。

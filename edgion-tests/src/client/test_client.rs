@@ -32,6 +32,8 @@ const EXPECTED_DYNAMIC_SCENARIO_IDS: &[&str] = &[
     "DelegationParentRefGatewayCollisionHttp",
     "DelegationParentRefGatewayCollisionGrpc",
     "RequestMirrorReferenceGrant",
+    "RouteReferenceGrant",
+    "GatewayTlsReferenceGrant",
     "RouteExtensionRefOutcome",
     "ServiceDegradeThreshold",
     "ServiceSliceSourceIndex",
@@ -2065,6 +2067,7 @@ fn dynamic_port_contract(id: &str) -> Result<Option<(&'static str, port_config::
         | "EncryptedActiveHealthChecks"
         | "ExtProcTlsPolicyRecovery"
         | "RequestMirrorReferenceGrant"
+        | "RouteReferenceGrant"
         | "RouteExtensionRefOutcome"
         | "DirectEndpointPortResolution"
         | "BasicAuthDynamic"
@@ -2103,6 +2106,7 @@ fn dynamic_port_contract(id: &str) -> Result<Option<(&'static str, port_config::
         "ServiceDegradeThreshold" => Some(("HTTPRoute/Backend/DegradeThreshold", PortKind::Http)),
         "ServiceSliceSourceIndex" => Some(("HTTPRoute/Basic", PortKind::Http)),
         "GatewayDynamic" => Some(("Gateway/Dynamic", PortKind::Http)),
+        "GatewayTlsReferenceGrant" => Some(("Gateway/FrontendValidation", PortKind::Https)),
         "RouteDelegationDynamic" => Some(("HTTPRoute/Delegation/DynamicTest", PortKind::Http)),
         "GrpcRouteDelegationDynamic" => Some(("GRPCRoute/Delegation/DynamicTest", PortKind::Grpc)),
         "DelegationParentRefGatewayCollisionHttp" => {

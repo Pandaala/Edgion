@@ -121,10 +121,34 @@ instead confirm administrative material selection, canonical cluster owner
 recovery dependencies, and no Grant edges; grants do not alter its TLS material
 selection. The older EGC grant-ordering verification is historical evidence only.
 
+### Dynamic authorization checks
+
+Run `edgion-tests/integration/scripts/integration/run_integration.sh -r Gateway -i ReferenceGrant`
+on the shared topology. `RouteReferenceGrant` checks omitted group, invalid literal
+`core` and recovery, then changes only the Grant. Deletion and recreation and
+separate `from` and `to` edits must update both previously and newly authorized
+Routes. Check the selected parent, terminal access log and backend receipts.
+These observations cover publication after convergence, not the ordering of a
+concurrent store read, which the deterministic unit test above covers.
+
+`GatewayTlsReferenceGrant` revokes and restores individual serving, backend
+client, default Secret CA and per-port ConfigMap CA grants. Listener conditions
+and fresh handshakes cover the frontend, while [Gateway status](../../status/regression-guards/gateway-backend-client-certificate-resolved-refs.md)
+and a backend requiring mutual TLS cover the client identity. The route scenario
+has a Kubernetes runner entry. The TLS scenario needs local certificate fixtures
+and has a scoped exception in `k8s_suite_scope_exceptions.tsv`.
+
+On 2026-12-28 both scenarios passed the targeted local filesystem run on
+`b1638795a` plus the follow-up changes, including the final requeue and cache
+residue checks. The Kubernetes fixture ownership and runner regression checks
+passed. The suite parity comparison retained the same four unrelated gaps as
+the base revision. No live Kubernetes or etcd run is claimed.
+
 Re-evaluate when adding a new `ReferenceGrantStore` reader, changing event
 dispatch granularity, replacing `CrossNsRefManager`, or adding a new derived
 authorization result that is published before its dependency graph is complete.
 
 ## Resolution references
 
+- `resource-reference-contract-follow-ups` (b) — added permanent lifecycle checks.
 - `reference-grant-dependency-registration-race`: confirmed runtime authorization-revocation race; corrected for HTTPRoute, GRPCRoute, grant-gated ConfigMap CA consumers, and Service/Gateway DNS resolver references after auditing current authorization readers.

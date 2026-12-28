@@ -198,7 +198,61 @@ applies only to runtime failures. Restoring permission needs no restart or consu
 | `spec.to[].group` | String | API group of the target resource. Use `""` (empty string) for core resources like `Secret` and `Service` |
 | `spec.to[].kind` | String | Kind of the target resource. Optionally pair with `name` to restrict to a single object |
 
-> The core API group (Secret, Service, ConfigMap) is the empty string `""`, not `core`.
+## Resource reference defaults {#reference-defaults}
+
+The Kubernetes core API group is the empty string `""`. The default for an omitted
+`group` depends on the field. Native Gateway API fields never treat the literal
+`core` as the empty group. For example, specifying `group: core` for an HTTPRoute
+Service backend sets `ResolvedRefs=False` with reason `InvalidKind`. Requests
+that select that backend receive HTTP 500.
+
+| Reference | Defaults or required values for `group` / `kind` | Namespace |
+|---|---|---|
+| Route `backendRefs[]` and RequestMirror `backendRef` (including the plugin) | Defaults to `""` / `Service` | Defaults to the declaring Route or plugin namespace |
+| Route `parentRefs[]` | Defaults to `gateway.networking.k8s.io` / `Gateway` | Defaults to the Route namespace |
+| Gateway `allowedRoutes.kinds[]` | Group defaults to `gateway.networking.k8s.io`, `kind` required | Controlled by `allowedRoutes.namespaces` |
+| Route `extensionRef` | Requires `edgion.io` / `EdgionPlugins` | Route namespace only |
+| Gateway listener `certificateRefs[]` and `spec.tls.backend.clientCertificateRef` | Defaults to `""` / `Secret` | Defaults to the Gateway namespace |
+| Gateway frontend TLS `validation.caCertificateRefs[]` (default and `perPort`) | Requires `""` and either `Secret` or `ConfigMap` | Defaults to the Gateway namespace |
+| BackendTLSPolicy `targetRefs[]` and `validation.caCertificateRefs[]` | Both required, use `""` for core resources | Policy namespace only |
+| GatewayClass `parametersRef` | Requires `edgion.io` / `EdgionGatewayConfig` | Cluster-scoped, omit `namespace` |
+| ReferenceGrant `from[]` and `to[]` | Both required, exact match | `from[].namespace` required, targets in the grant's namespace |
+| EdgionTls `secretRef` and `clientAuth.caSecretRef`, EdgionAcme `privateKeySecretRef` and `externalAccountBinding.keySecretRef` | Defaults to `""` / `Secret`, rejects `core` | Defaults to the declaring resource's namespace |
+
+Edgion implements ExtensionRef only for the custom resource `EdgionPlugins` in the
+`edgion.io` group. An empty group cannot identify that resource. ReferenceGrant
+matches the target's actual API group. Always set `to[].group: ""` for Secret,
+Service or ConfigMap, even if the referring field accepts the `core` alias.
+
+### Custom fields that accept `group: core`
+
+Only the fields below accept lowercase `core` as an alias for `""` when referring
+to core resources. Prefer `""` for consistency. The default `kind` is `Secret`
+for Secret references and `Service` for Service targets, except for policy
+`targetRefs[]`, which require a kind. Plugin paths start at the plugin's
+`config`. For each TLS block listed, the alias applies only to
+`validation.caCertificateRefs[]` (requires `kind`) and `clientCertificateRef`
+(defaults to `Secret`).
+
+| Resource or plugin | Fields accepting the alias |
+|---|---|
+| EdgionBackend | `spec.ai.credentialPool.credentials[].secretRef` |
+| LinkSys credentials (under `spec.config`) | Redis, etcd, Elasticsearch and OTLP `auth.secretRef`, Redis `topology.sentinel.auth.secretRef`, Kafka `sasl.password.secretRef`, OAuth2 `provider.clientAuthentication.activeSecretRef` and `provider.clientAuthentication.previousSecretRef` |
+| LinkSys Service and TLS (under `spec.config`) | Webhook Service `target`, `tls` on providers that support it, HTTP DNS `connection.tls`, OAuth2 `provider.tls`. CA references support Secrets only |
+| EdgionPlugins authentication | BasicAuth, KeyAuth and HmacAuth `secretGroups[].secretRefs[]`, JwtAuth `issuerGroups[].secretRefs[]`, HeaderCertAuth `caSecretRefs[]`, Csrf and JweDecrypt `secretRef` |
+| EdgionPlugins credentials and conditions | OpenidConnect `clientSecretRef` and `sessionSecretRef`, LdapAuth `bindPasswordRef`, CredentialInjector `credentialRef` (Secret only), `secretRef` in a `secretMatch` condition and `secretGroups[].secretRefs[]` in an `hmacAuth` condition |
+| EdgionPlugins Service and TLS | OpenidConnect and LdapAuth `tls`, ExtProc `grpcService.tls`, ForwardAuth and Guardrail Service `target` and `tls`, AiGuard `evaluator.target` (Service) and `evaluator.tls` |
+| HTTPRoute custom inline ForwardAuth (filesystem and etcd only) | Rule or backend filter `externalAuth.target` (Service) and `externalAuth.tls`. Use EdgionPlugins on Kubernetes |
+| EdgionConfigData WasmArtifact (under `spec.data.config.source`) | `urlSecretRef`, `fetch.authHeaderSecretRef`, `oci.pullSecretRef`, `fetch.tls` |
+| EdgionBackendTrafficPolicy | `spec.targetRefs[]` (Service only, `kind` required) and `spec.healthCheck.active.tls`, both limited to the policy namespace |
+| EdgionGatewayConfig | `spec.outboundTls`, explicit target `namespace` required |
+
+These fields default to the empty group. Unless indicated above, an omitted
+`namespace` defaults to the declaring resource's namespace. The alias leaves
+cross-namespace permissions unchanged. Set `group: edgion.io` and the exact
+`kind` when CredentialInjector `credentialRef` targets LinkSys or policy
+`targetRefs[]` targets EdgionBackend. For fixed-type references without a
+`group` field, such as `redisRef`, follow the field's own syntax.
 
 ## Security recommendations
 

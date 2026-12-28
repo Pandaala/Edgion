@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::common::{ConditionsStatus, ControllerStatus, SecretObjectReference, SecretSlot};
+use super::common::{is_core_api_group, ConditionsStatus, ControllerStatus, SecretObjectReference, SecretSlot};
 use super::edgion_plugins::OnRedisFailure;
 
 pub const OPENAI_DEFAULT_ENDPOINT: &str = "https://api.openai.com";
@@ -715,7 +715,7 @@ fn valid_kube_name(value: &str) -> bool {
 
 fn secret_ref_validation_errors(secret_ref: &SecretObjectReference, field: &str) -> Vec<String> {
     let mut errors = Vec::new();
-    if !matches!(secret_ref.group.as_deref(), None | Some("") | Some("core")) {
+    if !is_core_api_group(secret_ref.group.as_deref().unwrap_or_default()) {
         errors.push(format!("{field}.group must be empty or core"));
     }
     if !matches!(secret_ref.kind.as_deref(), None | Some("Secret")) {
