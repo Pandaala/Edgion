@@ -11,6 +11,7 @@ before applying a decision to current code.
 
 ## Regression guards
 
+- [Release Cargo Cache Reuse Across Architectures](regression-guards/release-cargo-cache.md)
 - [Runtime Image Entrypoint Is Fixed at Build Time](regression-guards/runtime-image-entrypoint.md)
 
 ## Intentional design

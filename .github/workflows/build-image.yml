@@ -26,7 +26,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: ./.github/actions/setup-rust
         with:
-          toolchain: "1.99.1"
+          toolchain: ${{ env.RUST_VERSION }}
           install-deps: "false"
           cache-enabled: "true"
           cache-key-prefix: "cargo-registry"
@@ -57,10 +57,13 @@ jobs:
       - name: Setup Rust toolchain
         uses: ./.github/actions/setup-rust
         with:
-          toolchain: "1.99.1"
+          toolchain: ${{ env.RUST_VERSION }}
           install-deps: "true"
-          cache-enabled: "false"
-          cache-key-prefix: "cargo-build"
+          cache-enabled: "true"
+          cache-key-prefix: "cargo-registry"
+          cache-path: |
+            ~/.cargo/registry
+            ~/.cargo/git
 
       - name: Add Rust target
         run: rustup target add ${{ matrix.target }}
@@ -68,16 +71,6 @@ jobs:
       - name: Install AArch64 cross compiler
         if: matrix.arch == 'arm64'
         run: sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
-
-      - name: Cache cargo registry
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-registry-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            cargo-registry-
 
       - name: Cache target
         uses: actions/cache@v5
