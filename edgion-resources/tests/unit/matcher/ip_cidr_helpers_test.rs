@@ -40,6 +40,86 @@ fn to_cidr_single_ipv6_adds_slash_128() {
 #[test]
 fn to_cidr_passthrough() {
     assert_eq!(to_cidr_format("10.0.0.0/8").unwrap(), "10.0.0.0/8");
+    assert_eq!(to_cidr_format("bad/ip/24").unwrap(), "bad/ip/24");
+}
+
+#[test]
+fn validated_cidr_borrows_explicit_spelling_and_expands_only_bare_ips() {
+    for cidr in ["192.0.2.7/024", "2001:0db8::7/64", "::ffff:192.0.2.7/120"] {
+        assert!(matches!(validated_cidr(cidr), Ok(Cow::Borrowed(s)) if s == cidr));
+    }
+    for (bare, expected) in [("192.0.2.7", "192.0.2.7/32"), ("2001:0db8::7", "2001:0db8::7/128")] {
+        assert!(matches!(validated_cidr(bare), Ok(Cow::Owned(s)) if s == expected));
+    }
+}
+
+#[test]
+fn partial_errors_preserve_validation_priority_and_input_order() {
+    let invalid = [
+        ("bad/ip/24", "Invalid CIDR format: bad/ip/24"),
+        ("bad/prefix", "Invalid IP address in CIDR: bad"),
+        ("192.0.2.1/", "Invalid prefix length in CIDR: "),
+        ("::1/256", "Invalid prefix length in CIDR: 256"),
+        ("192.0.2.1/33", "Prefix length 33 exceeds maximum 32 for 192.0.2.1"),
+        ("::1/129", "Prefix length 129 exceeds maximum 128 for ::1"),
+        ("bad", "Invalid IP address: bad"),
+    ];
+    let groups = [
+        IpGroup {
+            name: "mixed".into(),
+            description: None,
+            cidrs: invalid.iter().map(|(cidr, _)| cidr.to_string()).collect(),
+        },
+        IpGroup {
+            name: "empty".into(),
+            description: None,
+            cidrs: vec![],
+        },
+    ];
+    let mut expected = Vec::new();
+    for (cidr, reason) in invalid {
+        assert_eq!(validate_ip_or_cidr(cidr).unwrap_err(), reason);
+        expected.push(EntryError {
+            group: "mixed".into(),
+            cidr: Some(cidr.into()),
+            reason: format!("invalid CIDR: {reason}"),
+        });
+    }
+    expected.push(EntryError {
+        group: "empty".into(),
+        cidr: None,
+        reason: "group has no cidrs".into(),
+    });
+    assert_eq!(collect_entry_errors(&groups), expected);
+    let (matcher, errors) = build_grouped_matcher_partial(&groups);
+    assert_eq!(errors, expected);
+    for ip in ["192.0.2.1", "::1"] {
+        assert!(!matcher.contains(&ip.parse().unwrap()));
+    }
+}
+
+#[test]
+fn partial_host_prefix_duplicates_keep_first_in_both_orders() {
+    for (bare, explicit) in [("192.0.2.1", "192.0.2.1/32"), ("2001:0db8::1", "2001:0db8::1/128")] {
+        for (first, second) in [(bare, explicit), (explicit, bare)] {
+            let groups = [("first", first), ("second", second)].map(|(name, cidr)| IpGroup {
+                name: name.into(),
+                description: None,
+                cidrs: vec![cidr.into()],
+            });
+            let (matcher, errors) = build_grouped_matcher_partial(&groups);
+            assert_eq!(errors, collect_entry_errors(&groups));
+            assert_eq!(
+                errors,
+                [EntryError {
+                    group: "second".into(),
+                    cidr: Some(second.into()),
+                    reason: "duplicate CIDR, dropped".into(),
+                }]
+            );
+            assert_eq!(matcher.matched_group(&bare.parse().unwrap()), Some("first"));
+        }
+    }
 }
 
 #[test]
@@ -648,6 +728,7 @@ fn partial_label_limit_counts_only_groups_reaching_insertion() {
 #[test]
 fn mapped_aliases_preserve_strict_conflict_and_partial_first_kept() {
     for (first, second) in [
+        ("192.0.2.7/24", "192.0.2.0/24"),
         ("192.0.2.0/24", "::ffff:192.0.2.7/120"),
         ("::ffff:192.0.2.7/120", "192.0.2.0/24"),
     ] {

@@ -70,3 +70,21 @@ The `partial_label_limit` and `ip_list_label_overflow` unit tests cover the real
 label boundary, aliases, a large single group, status recovery and replacement
 of a live snapshot. Recheck this agreement if interning or deduplication order
 changes. These checks do not establish configuration source size limits.
+
+## Grouped CIDR validation and textual keys
+
+IMPROVE-RESOURCES-03 fixed repeated address parsing in the shared
+`visit_valid_entries` pass. Controller status and Gateway partial compilation
+each parse the address once per visited `IpGroup.cidrs` entry during validation. In
+`edgion-resources/src/matcher/ip_cidr_helpers.rs`, `missing_host_prefix`
+rejects extra separators before address and prefix errors without collecting
+split parts. `validated_cidr` borrows the original CIDR text and allocates a key
+only to append `/32` or `/128` to a bare address. The public `to_cidr_format`
+still passes any slash-bearing input through without validating it.
+
+Recheck error order and first-group attribution if key normalization or radix
+insertion changes. Strict compilation and radix parsing remain separate.
+`cargo test -p edgion-resources --lib ip_cidr_helpers` passed 51 tests,
+including borrowed spelling, both orders of bare and explicit host duplicates,
+ordered partial errors, host-bit and mapped aliases, and label exhaustion.
+This verifies behavior and key ownership without measuring rebuild time.

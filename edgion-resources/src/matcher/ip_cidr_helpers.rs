@@ -1,6 +1,7 @@
 //! Shared IP / CIDR validation and IpRadixMatcher building helpers.
 //! Used by HTTP and L4 IP-restriction plugins.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::net::IpAddr;
 
@@ -12,29 +13,40 @@ pub use crate::resources::common::group_name::validate_group_name;
 
 /// Validate IP address or CIDR range format.
 pub fn validate_ip_or_cidr(ip_str: &str) -> Result<(), String> {
-    if ip_str.contains('/') {
-        let parts: Vec<&str> = ip_str.split('/').collect();
-        if parts.len() != 2 {
-            return Err(format!("Invalid CIDR format: {}", ip_str));
-        }
-        if parts[0].parse::<IpAddr>().is_err() {
-            return Err(format!("Invalid IP address in CIDR: {}", parts[0]));
-        }
-        let prefix_len: u8 = parts[1]
-            .parse()
-            .map_err(|_| format!("Invalid prefix length in CIDR: {}", parts[1]))?;
-        let ip: IpAddr = parts[0].parse().unwrap();
-        let max_prefix = if ip.is_ipv4() { 32 } else { 128 };
-        if prefix_len > max_prefix {
-            return Err(format!(
-                "Prefix length {} exceeds maximum {} for {:?}",
-                prefix_len, max_prefix, ip
-            ));
-        }
-    } else if ip_str.parse::<IpAddr>().is_err() {
-        return Err(format!("Invalid IP address: {}", ip_str));
+    missing_host_prefix(ip_str).map(|_| ())
+}
+
+/// Validate the entry and return the prefix to append only for a bare address.
+fn missing_host_prefix(ip_str: &str) -> Result<Option<u8>, String> {
+    let Some((address, prefix)) = ip_str.split_once('/') else {
+        let ip: IpAddr = ip_str.parse().map_err(|_| format!("Invalid IP address: {}", ip_str))?;
+        return Ok(Some(if ip.is_ipv4() { 32 } else { 128 }));
+    };
+    if prefix.contains('/') {
+        return Err(format!("Invalid CIDR format: {}", ip_str));
     }
-    Ok(())
+    let ip: IpAddr = address
+        .parse()
+        .map_err(|_| format!("Invalid IP address in CIDR: {}", address))?;
+    let prefix_len: u8 = prefix
+        .parse()
+        .map_err(|_| format!("Invalid prefix length in CIDR: {}", prefix))?;
+    let max_prefix = if ip.is_ipv4() { 32 } else { 128 };
+    if prefix_len > max_prefix {
+        return Err(format!(
+            "Prefix length {} exceeds maximum {} for {:?}",
+            prefix_len, max_prefix, ip
+        ));
+    }
+    Ok(None)
+}
+
+/// Preserve authored spelling for textual deduplication, including host bits.
+fn validated_cidr(ip_str: &str) -> Result<Cow<'_, str>, String> {
+    match missing_host_prefix(ip_str)? {
+        Some(prefix) => Ok(Cow::Owned(format!("{ip_str}/{prefix}"))),
+        None => Ok(Cow::Borrowed(ip_str)),
+    }
 }
 
 /// Convert bare IP to CIDR form (`/32` for IPv4, `/128` for IPv6). Pass-through if already CIDR.
@@ -42,9 +54,7 @@ pub fn to_cidr_format(ip_str: &str) -> Result<String, String> {
     if ip_str.contains('/') {
         Ok(ip_str.to_string())
     } else {
-        let ip: IpAddr = ip_str.parse().map_err(|_| format!("Invalid IP address: {}", ip_str))?;
-        let prefix_len = if ip.is_ipv4() { 32 } else { 128 };
-        Ok(format!("{}/{}", ip_str, prefix_len))
+        validated_cidr(ip_str).map(Cow::into_owned)
     }
 }
 
@@ -121,7 +131,7 @@ fn visit_valid_entries(
 ) -> Vec<EntryError> {
     let mut errors = Vec::new();
     let mut seen_names = HashSet::new();
-    let mut seen_cidrs: HashSet<String> = HashSet::new();
+    let mut seen_cidrs: HashSet<Cow<'_, str>> = HashSet::new();
     let mut labels_used = 0;
     for g in groups {
         if let Err(e) = validate_group_name(&g.name) {
@@ -150,7 +160,7 @@ fn visit_valid_entries(
         }
         let mut has_label = false;
         for cidr in &g.cidrs {
-            let norm = match validate_ip_or_cidr(cidr).and_then(|()| to_cidr_format(cidr)) {
+            let norm = match validated_cidr(cidr) {
                 Ok(n) => n,
                 Err(e) => {
                     errors.push(EntryError {
