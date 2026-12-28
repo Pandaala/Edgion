@@ -8,6 +8,8 @@
 //!
 //! Environment:
 //! - `EDGION_WAF_BENCH_SMOKE`: 31 measured iterations instead of 501.
+//! - `EDGION_WAF_BENCH_CAPTURE`: append a capture and 32 noncapturing rules
+//!   to CRS and compare GETs with and without the initial capture.
 //! - `EDGION_WAF_BENCH_PROFILE=1`: run 20 000 untimed iterations over a mix
 //!   of cases for an external sampling profiler; prints no CSV.
 //! - `EDGION_WAF_BENCH_PROFILE_CASE=<case>`: with profile mode, run only that
@@ -123,7 +125,7 @@ fn members(list: &[Member]) -> Vec<RuleBundleMember<'_>> {
         .collect()
 }
 
-fn compile(tuning: &Bundle, core: &Bundle) -> Fallible<CompiledGeneration> {
+fn compile(tuning: &Bundle, core: &Bundle, inline: &str) -> Fallible<CompiledGeneration> {
     let bundles = [tuning, core];
     let roots = bundles.map(|bundle| bundle.roots.iter().map(String::as_str).collect::<Vec<_>>());
     let rules = bundles.map(|bundle| members(&bundle.rules));
@@ -135,7 +137,7 @@ fn compile(tuning: &Bundle, core: &Bundle) -> Fallible<CompiledGeneration> {
         phrase_assets: &assets[i],
     });
     Ok(
-        compile_rule_bundles(&sources, "", context()?, FrontendLimits::default())?
+        compile_rule_bundles(&sources, inline, context()?, FrontendLimits::default())?
             .into_parts()
             .0,
     )
@@ -422,13 +424,43 @@ fn percentile(sorted: &[u128], pct: usize) -> u128 {
 fn main() -> Fallible<()> {
     let standard = load("standard")?;
     let core = load("core")?;
-    let generation = Arc::new(compile(&standard, &core)?);
+    let mut inline = String::new();
+    let mut cases = corpus();
+    if std::env::var_os("EDGION_WAF_BENCH_CAPTURE").is_some() {
+        inline.push_str(
+            "SecRule REQUEST_URI \"@rx ^/(cat)(a)(log)/(it)(em)[.](html)$\" \"id:10001,phase:1,pass,capture\"\n",
+        );
+        for id in 10002..10034 {
+            inline.push_str(&format!(
+                "SecRule REQUEST_METHOD \"@streq GET\" \"id:{id},phase:1,pass\"\n"
+            ));
+        }
+        cases = ["capture_keys", "no_capture"]
+            .map(|name| Case {
+                name,
+                method: "GET",
+                uri: if name == "capture_keys" {
+                    "/catalog/item.html"
+                } else {
+                    "/catalog/view.html"
+                }
+                .to_owned(),
+                headers: browser_headers(),
+                body: Bytes::new(),
+            })
+            .into();
+    }
+    let generation = Arc::new(compile(&standard, &core, &inline)?);
     drop((standard, core));
-    let cases = corpus();
 
     if std::env::var("EDGION_WAF_BENCH_PROFILE").is_ok_and(|value| value == "1") {
         let only = std::env::var("EDGION_WAF_BENCH_PROFILE_CASE").ok();
-        let mix = ["clean_get", "post_form_2k", "sqli_query", "post_json_4k"].map(|name| {
+        let names = if inline.is_empty() {
+            ["clean_get", "post_form_2k", "sqli_query", "post_json_4k"]
+        } else {
+            ["capture_keys", "no_capture", "capture_keys", "no_capture"]
+        };
+        let mix = names.map(|name| {
             let name = only.as_deref().unwrap_or(name);
             cases.iter().find(|case| case.name == name).expect("profile case")
         });

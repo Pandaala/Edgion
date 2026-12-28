@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[cfg(test)]
+#[path = "../../../tests/unit/seclang/transaction/units_test.rs"]
+mod tests;
+
 impl<'generation> Transaction<'generation> {
     pub(super) fn evaluate_unit(&mut self, unit_id: usize, prefix_match: Option<bool>) -> Result<bool, RuntimeError> {
         self.unit_work_bytes = 0;
@@ -82,9 +86,14 @@ impl<'generation> Transaction<'generation> {
         journal: &mut TxJournal,
         matches: &mut Vec<MemberMatch>,
     ) -> Result<Vec<MatchValue>, RuntimeError> {
-        let mut capture_keys = try_clone_keys(&self.capture_keys)?;
+        // Empty means no replacement yet. A successful nonempty capture
+        // always leaves at least one key, even across later empty matches.
+        let mut capture_keys = Vec::new();
         let mut setvar_actions = 0_usize;
         for matched in matches.drain(..) {
+            if !matched.captures.is_empty() && capture_keys.is_empty() {
+                capture_keys = try_clone_keys(&self.capture_keys)?;
+            }
             apply_member_match(
                 staged,
                 &mut capture_keys,
@@ -97,7 +106,12 @@ impl<'generation> Transaction<'generation> {
             self.apply_member_actions(unit.member_start, staged, &mut setvar_actions, Some(&mut *journal))?;
         }
         self.admit_unit_commit(unit, staged)?;
-        Ok(capture_keys)
+        // The original keys must remain available for rollback until admission.
+        Ok(if capture_keys.is_empty() {
+            std::mem::take(&mut self.capture_keys)
+        } else {
+            capture_keys
+        })
     }
 
     /// Evaluate a chain over a frontier of branch copies. The in-place staged

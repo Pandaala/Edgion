@@ -597,7 +597,7 @@ impl IncludeSource for NoIncludes {
     }
 }
 
-fn generation(source: &str) -> CompiledGeneration {
+pub(super) fn generation(source: &str) -> CompiledGeneration {
     generation_with_frontend_limits(source, FrontendLimits::default())
 }
 
@@ -5392,6 +5392,30 @@ fn frozen_commit(
     Ok(true)
 }
 
+// Keep the former eager-copy path callable with synthetic match sequences too.
+pub(super) fn frozen_single_member(
+    tx: &mut Transaction<'_>,
+    unit: CompiledRuleUnit,
+    matches: &mut Vec<MemberMatch>,
+) -> Result<bool, RuntimeError> {
+    let mut initial = frozen_unit_clone(&tx.tx)?;
+    let mut capture_keys = try_clone_keys(&tx.capture_keys)?;
+    let mut setvar_actions = 0_usize;
+    for matched in matches.drain(..) {
+        apply_member_match(
+            &mut initial,
+            &mut capture_keys,
+            matched,
+            tx.limits,
+            &tx.request,
+            tx.json_budget.as_mut(),
+            None,
+        )?;
+        tx.apply_member_actions(unit.member_start, &mut initial, &mut setvar_actions, None)?;
+    }
+    frozen_commit(tx, unit, initial, capture_keys)
+}
+
 fn frozen_clone_unit_into(
     tx: &mut Transaction<'_>,
     unit_id: usize,
@@ -5416,24 +5440,10 @@ fn frozen_clone_unit_into(
     if matches.is_empty() {
         return Ok(false);
     }
-    let mut initial = frozen_unit_clone(&tx.tx)?;
     if unit.member_count == 1 {
-        let mut capture_keys = try_clone_keys(&tx.capture_keys)?;
-        let mut setvar_actions = 0_usize;
-        for matched in matches.drain(..) {
-            apply_member_match(
-                &mut initial,
-                &mut capture_keys,
-                matched,
-                tx.limits,
-                &tx.request,
-                tx.json_budget.as_mut(),
-                None,
-            )?;
-            tx.apply_member_actions(unit.member_start, &mut initial, &mut setvar_actions, None)?;
-        }
-        return frozen_commit(tx, unit, initial, capture_keys);
+        return frozen_single_member(tx, unit, matches);
     }
+    let initial = frozen_unit_clone(&tx.tx)?;
     let mut frontier = Vec::new();
     frontier.try_reserve_exact(1).map_err(|_| RuntimeError::Allocation)?;
     frontier.push(ChainBranch {
@@ -6307,7 +6317,7 @@ fn tx_snapshot(tx: &Transaction<'_>) -> TxSnapshot {
 
 /// Seed a base with entries, prior-unit observers, a removal and an exclusion
 /// so every journaled edit and every checkpointed field has something to undo.
-fn seeded_staging_transaction<'g>(
+pub(super) fn seeded_staging_transaction<'g>(
     generation: &'g CompiledGeneration,
     headers: &'g [RequestHeader<'g>],
     limits: RuntimeLimits,
@@ -6354,6 +6364,92 @@ fn seeded_staging_transaction<'g>(
     tx.tx.recount();
     tx.limits = limits;
     tx
+}
+
+pub(super) fn assert_staging_matches(actual: &Transaction<'_>, oracle: &Transaction<'_>) {
+    assert_eq!(tx_snapshot(actual), tx_snapshot(oracle));
+    assert_eq!(actual.retained_bytes(), oracle.retained_bytes());
+    assert_eq!(actual.scratch_bytes, oracle.scratch_bytes);
+    assert_eq!(actual.unit_work_bytes, oracle.unit_work_bytes);
+    assert_eq!(actual.ctl_work_bytes, oracle.ctl_work_bytes);
+    assert_eq!(actual.detector_work_bytes, oracle.detector_work_bytes);
+    assert!(actual.tx_journal.is_reset());
+    assert_tx_accounting(&actual.tx);
+}
+
+#[test]
+fn single_member_capture_keys_survive_unchanged_commits_and_rollback() {
+    let generation = generation(concat!(
+        "SecRule REQUEST_METHOD \"@streq GET\" \"id:1,phase:1,pass,setvar:tx.calls=+1\"\n",
+        "SecRule REQUEST_URI \"@rx ^/(?P<word>item)-([0-9]+)$\" \"id:2,phase:1,pass,capture\"\n",
+        "SecRule REQUEST_HEADERS:X-Probe \"@rx .\" \"id:3,phase:1,pass,setvar:tx.calls=+1,setvar:tx.old=%{tx.word}\"\n",
+        "SecRule REQUEST_HEADERS:X-Probe \"@rx ^(h)(i)?\" \"id:4,phase:1,pass,capture,",
+        "setvar:tx.calls=+1,setvar:'tx.history=%{tx.history}%{tx.0}'\"\n",
+    ));
+    let headers = [
+        RequestHeader::new(b"X-Probe", b"hit"),
+        RequestHeader::new(b"X-Probe", b"hot"),
+    ];
+    let new_tx = || Transaction::new(&generation, request(&headers, b"/item-42"), RuntimeLimits::default()).unwrap();
+    let mut actual = new_tx();
+    let mut oracle = new_tx();
+    let mut matches = Vec::new();
+    let mut check = |actual: &mut Transaction<'_>, id| {
+        oracle.limits = actual.limits;
+        oracle.unit_work_bytes = 0;
+        let base = tx_snapshot(actual);
+        let expected = frozen_clone_unit_into(&mut oracle, id, None, &mut matches);
+        let result = actual.evaluate_unit(id, None);
+        assert_eq!(result, expected);
+        assert_staging_matches(actual, &oracle);
+        if result != Ok(true) {
+            assert_eq!(tx_snapshot(actual), base);
+        }
+        result
+    };
+    assert_eq!(check(&mut actual, 0), Ok(true));
+    assert_eq!(actual.capture_keys.capacity(), 0);
+    assert_eq!(check(&mut actual, 1), Ok(true));
+    assert_eq!(actual.capture_keys.len(), 4);
+    let keys = actual.capture_keys.as_ptr();
+    let first = actual.capture_keys[0].observed_bytes(&actual.request).unwrap().as_ptr();
+    actual.limits.max_setvar_actions = 3;
+    assert_eq!(check(&mut actual, 2), Err(RuntimeError::SetVarActionLimit { limit: 3 }));
+    assert_eq!(actual.capture_keys.as_ptr(), keys);
+    actual.limits = RuntimeLimits::default();
+    assert_eq!(check(&mut actual, 2), Ok(true));
+    assert_eq!(actual.capture_keys.as_ptr(), keys);
+    assert_eq!(
+        actual.capture_keys[0].observed_bytes(&actual.request).unwrap().as_ptr(),
+        first
+    );
+    assert_eq!(actual.tx_value(b"old"), Some(b"item".as_slice()));
+    assert_eq!(actual.tx_value(b"calls"), Some(b"3".as_slice()));
+    actual.limits.max_setvar_actions = 3;
+    assert_eq!(check(&mut actual, 3), Err(RuntimeError::SetVarActionLimit { limit: 3 }));
+    assert_eq!(actual.capture_keys.as_ptr(), keys);
+    actual.limits = RuntimeLimits::default();
+    assert_eq!(check(&mut actual, 3), Ok(true));
+    assert_eq!(actual.tx_value(b"history"), Some(b"hih".as_slice()));
+    assert_eq!(actual.tx_value(b"word"), None);
+    assert_eq!(actual.tx_value(b"2"), None);
+    assert_eq!(actual.capture_keys.len(), 2);
+    let capacity = actual.capture_keys.capacity();
+    assert!(capacity > actual.capture_keys.len());
+    let keys = actual.capture_keys.as_ptr();
+    assert_eq!(check(&mut actual, 0), Ok(true));
+    assert_eq!(actual.capture_keys.as_ptr(), keys);
+    assert_eq!(actual.capture_keys.capacity(), capacity);
+
+    // Selection and match scratch are warm. The larger capture set cannot
+    // commit within the current charge, but fits again under the default.
+    let limit = actual.retained_bytes();
+    actual.limits.max_retained_bytes = limit;
+    assert_eq!(check(&mut actual, 1), Err(RuntimeError::RetainedByteLimit { limit }));
+    assert_eq!(actual.capture_keys.as_ptr(), keys);
+    actual.limits = RuntimeLimits::default();
+    assert_eq!(check(&mut actual, 1), Ok(true));
+    assert!(actual.retained_bytes() > limit);
 }
 
 const STAGING_SOURCES: [&str; 7] = [

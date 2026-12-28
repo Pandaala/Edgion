@@ -33,11 +33,22 @@ the former per-unit copy had.
   is built only when the unit records more steps. Later actions in the same unit
   (`+=`/`-=`, macro expansion, `&TX:` counts, capture replacement) read the
   staged values directly.
+- **Capture cleanup keys** (`Transaction::capture_keys`) identify the prior
+  TX captures to delete on replacement. Previously every matched single-member
+  unit cloned this vector and its owned key bytes, even though
+  `apply_member_match` returns after updating observers for an empty capture
+  list. `stage_single_member_unit` now clones only on the first match with
+  captures. A successful replacement always records at least one key, so an
+  empty local vector means unchanged. Every match still runs its actions.
+  Only after admission can the original vector move into the commit result.
+  Errors leave the original keys in place while the journal restores TX.
 - **Commit** (`admit_unit_commit` passes) publishes the staged state as
   `self.tx` and clears the journal, which keeps its capacity.
-- **No match or any error**, including `TxVariableLimit`, `TxByteLimit`,
+- **Rollback** is unnecessary when the first member misses before staging.
+  Once staging begins, `rollback_unit` runs if no chain branch wins or any
+  error occurs, including `TxVariableLimit`, `TxByteLimit`,
   `CtlEntryLimit`, `SetVarActionLimit`, a runtime-action validation failure and
-  the commit `RetainedByteLimit`, runs `rollback_unit`. It writes saved values
+  the commit `RetainedByteLimit`. It writes saved values
   back in place, drops the entries the unit appended (surviving base entries
   keep their relative order), reinserts removed originals at their base indices
   in ascending order, undoes the ctl-list insertions in reverse order and
@@ -90,9 +101,14 @@ saves 1 000 bytes.
   checks) would need a merged view with stable indices.
 - **Copy-on-write shared bytes for `MatchValue`** was rejected. It would keep a
   per-unit vector copy and add reference counts to every value.
-- **Not converted to the journal:** chain branches still copy the staged state
-  once per first-member match, and `capture_keys` is still copied per matched
-  unit. That copy does not allocate when it is empty.
+- **Outside the journal:** chain branches retain their own copies and branch
+  charges. A real single-member recapture still copies the prior keys once
+  for cleanup. JSON key copies share sealed handles. An empty prior list
+  costs no allocation to clone. After a smaller capture replaces a larger
+  one, unchanged commits can now retain spare vector slots longer. They
+  neither grow that capacity nor retain the removed keys' owned buffers.
+  Slot demand is bounded by the largest capture list (default limit 64).
+  Logical TX and branch charges do not measure spare capacity.
 - **Panic mid-unit (accepted, pre-existing shape):** `evaluate_unit_into`
   moves the base TX out and leaves a placeholder `TxState` in `self.tx` while
   the unit runs. A panic in between leaves that placeholder in place, so a
@@ -100,6 +116,27 @@ saves 1 000 bytes.
   MINOR-4; the crate catches no panic around unit evaluation).
 
 ## Verification and re-evaluation
+
+IMPROVE-WAF-01 verification on macOS arm64:
+
+- `cargo test -p edgion-waf` passed (963 passed, 7 ignored).
+  `single_member_capture_keys_survive_unchanged_commits_and_rollback` detected
+  a changed vector address before the fix. It compares state and work counters
+  against the frozen staging oracle through empty, capturing, noncapturing and
+  smaller recapturing units, action failures and retained admission failure.
+  It checks reuse of the vector, owned bytes and spare capacity.
+  `single_member_capture_keys_can_first_change_on_a_later_match` feeds a
+  synthetic empty/capture/empty sequence to both staging paths.
+- `EDGION_WAF_BENCH_CAPTURE=1 cargo bench -p edgion-waf --bench transaction_crs`
+  adds a seven-key capture and 32 ordinary matches to CRS. In interleaved
+  before/after runs (501 iterations per case), allocations per request fell
+  from 3,536 to 3,128 and requested bytes from 2,070,141 to 2,058,360.
+  The control stayed at 3,075 allocations and 2,056,031 bytes. Both result
+  fingerprints and all nine standard corpus fingerprints were unchanged.
+  This measures crate allocations, not Gateway latency or resident memory.
+
+Re-evaluate if an empty capture can clear keys, a successful nonempty
+capture can leave zero keys, or admission starts reading capture metadata.
 
 Verified on 2026-11-07 with:
 
@@ -133,6 +170,7 @@ staged state changes.
 
 ## Resolution references
 
+- IMPROVE-WAF-01 (confirmed, fixed): retain unchanged single-member capture keys.
 - Hotspot H2, plan task T12b (`docs/superpowers/plans/2026-11-07-waf-second-pass.md`),
   spec AC-B3. Related guards:
   [chain ordinary work](chain-ordinary-work-accumulates-per-unit.md) and
