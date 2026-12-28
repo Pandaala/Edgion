@@ -637,7 +637,7 @@ async fn resolved_refs_false_then_true_when_service_appears() {
         ..Default::default()
     };
     raw.upsert("ns/payments".to_string(), Arc::new(svc.clone()));
-    svc_proc.save(svc, None);
+    svc_proc.save(svc);
 
     let mut p_present = p.clone();
     handler.update_status(&mut p_present, &ctx, &[]);
@@ -705,7 +705,7 @@ async fn backend_tls_hostname_outside_pattern_is_rejected() {
         },
     }))
     .expect("valid BackendTLSPolicy JSON");
-    btls_proc.save(btls, None);
+    btls_proc.save(btls);
 
     let mut p = make_policy("p", "sandbox-gw", "2026-01-01T00:00:00Z");
     p.spec.upstream_authority = Some(
@@ -746,7 +746,7 @@ async fn backend_tls_hostname_outside_pattern_is_rejected() {
         },
     }))
     .expect("valid BackendTLSPolicy JSON");
-    btls_proc.save(btls_ok, None);
+    btls_proc.save(btls_ok);
     assert!(handler.validate(&p, &ctx).is_empty());
 }
 
@@ -785,7 +785,7 @@ async fn backend_tls_policy_with_non_core_group_targetref_is_ignored() {
         },
     }))
     .expect("valid BackendTLSPolicy JSON");
-    btls_proc.save(btls, None);
+    btls_proc.save(btls);
 
     let mut p = make_policy("p", "sandbox-gw", "2026-01-01T00:00:00Z");
     p.spec.upstream_authority = Some(
@@ -845,7 +845,7 @@ async fn cross_object_validation_cannot_be_bypassed_by_forged_empty_errors() {
         },
     }))
     .expect("valid BackendTLSPolicy JSON");
-    btls_proc.save(btls, None);
+    btls_proc.save(btls);
 
     // Two EBTPs on the same Service, both with `upstreamAuthority`; `older` is the
     // precedence winner, `younger` is the loser.

@@ -103,7 +103,7 @@ async fn mirror_dependents_requeue_only_after_service_visibility_changes() {
 
     handler.on_change(&service, &ctx).await;
     assert!(plugin_processor.workqueue().is_empty());
-    service_processor.save(service.clone(), None);
+    service_processor.save(service.clone());
     assert!(super::super::route_utils::service_exists("default", "shadow", &runtime));
     handler.after_publish(&service, &ctx).await;
     let published = tokio::time::timeout(
@@ -117,7 +117,7 @@ async fn mirror_dependents_requeue_only_after_service_visibility_changes() {
 
     handler.on_delete(&service, &ctx).await;
     assert!(plugin_processor.workqueue().is_empty());
-    service_processor.remove("default/shadow", None);
+    service_processor.remove("default/shadow");
     assert!(!super::super::route_utils::service_exists(
         "default", "shadow", &runtime
     ));

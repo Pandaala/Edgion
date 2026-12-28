@@ -16,7 +16,8 @@ defines the single slot, admission budget and stream semantics.
 A regression test should distinguish overlapping windows from identical ones.
 Hold a fill open while another subscriber requests the same cursor, exercise a
 different cursor, then mutate the ring before completing the old fill. Include
-an append or reset that reuses version numbers. Verify the actual event contents
+an append and a reset that reuse the subscriber cursor while the store allocates
+new versions. Verify the actual event contents
 and shared allocation or counted serialization through the Controller Watch path.
 The pre-existing large-payload gRPC test exercises transport above cache admission.
 

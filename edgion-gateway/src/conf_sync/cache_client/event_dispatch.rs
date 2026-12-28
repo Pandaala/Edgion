@@ -398,7 +398,7 @@ where
 }
 
 impl<T: ResourceMeta + Resource + Clone + Send + 'static> CacheEventDispatch<T> for ClientCache<T> {
-    fn apply_change(&self, change: ResourceChange, resource: T, _sv: Option<u64>)
+    fn apply_change(&self, change: ResourceChange, resource: T)
     where
         T: Resource + Send + 'static,
     {

@@ -747,7 +747,7 @@ async fn delete_flows_through_worker_arm() {
         spec: "v1".to_string(),
         status: None,
     };
-    processor.save(obj, None);
+    processor.save(obj);
     assert!(processor.get("obj1").is_some());
 
     // Delete event: enqueue the key, then drive the worker path manually.
@@ -798,7 +798,7 @@ mod policy_precedence_test {
             runtime.clone(),
         ));
         processor.set_raw_store(raw);
-        processor.save(service, None);
+        processor.save(service);
         runtime.processor_registry.register(processor);
         runtime.service_ref_mgr.seed_forwarding(
             "precision/backend".into(),

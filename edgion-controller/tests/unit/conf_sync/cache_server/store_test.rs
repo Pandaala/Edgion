@@ -122,18 +122,19 @@ fn apply_event_adds_data_and_updates_version() {
     let mut store = make_store();
 
     let resource = TestResource::new("alpha", Some("default"));
-    store.apply_event(EventType::Add, resource.clone(), 1);
+    let assigned = store.apply_event(EventType::Add, resource.clone());
+    assert!(assigned > 0);
 
     let (snapshot, version) = store.snapshot_owned();
-    assert_eq!(version, 1);
+    assert_eq!(version, assigned);
     assert_eq!(snapshot.len(), 1);
     assert!(snapshot.contains(&resource));
 
     let (current_version, events_opt) = store.get_events_from_sync_version(0).unwrap();
     let events = events_opt.expect("expected events");
-    assert_eq!(current_version, 1);
+    assert_eq!(current_version, assigned);
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].sync_version, 1);
+    assert_eq!(events[0].sync_version, assigned);
     assert_eq!(events[0].data, resource);
     assert!(matches!(events[0].event_type, EventType::Add));
 }
@@ -144,17 +145,20 @@ fn get_events_filters_by_requested_version() {
 
     let alpha = TestResource::new("alpha", Some("default"));
     let beta = TestResource::new("beta", Some("default"));
-    store.apply_event(EventType::Add, alpha, 1);
-    store.apply_event(EventType::Update, beta.clone(), 2);
+    let first = store.apply_event(EventType::Add, alpha);
+    // Another store draws from the same counter, leaving a gap in this ring.
+    let other = make_store().init_add(TestResource::new("other", None));
+    let second = store.apply_event(EventType::Update, beta.clone());
+    assert!(first < other && other < second);
 
-    let (_, events_opt) = store.get_events_from_sync_version(1).unwrap();
-    let events = events_opt.expect("expected events for version > 1");
+    let (_, events_opt) = store.get_events_from_sync_version(first).unwrap();
+    let events = events_opt.expect("expected the update after the first cursor");
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].sync_version, 2);
+    assert_eq!(events[0].sync_version, second);
     assert_eq!(events[0].data, beta);
     assert!(matches!(events[0].event_type, EventType::Update));
 
-    let (_, events_opt) = store.get_events_from_sync_version(2).unwrap();
+    let (_, events_opt) = store.get_events_from_sync_version(second).unwrap();
     assert!(
         events_opt.is_none(),
         "no events expected when requesting current version"
@@ -168,35 +172,33 @@ fn zero_cursor_expires_only_after_history_is_evicted() {
     assert!(snapshot.is_empty());
     assert_eq!(cursor, 0);
 
-    for version in 1..=10 {
-        store.apply_event(
-            EventType::Add,
-            TestResource::new(&format!("resource-{version}"), Some("default")),
-            version,
-        );
+    let mut assigned = Vec::new();
+    for index in 1..=10 {
+        let resource = TestResource::new(&format!("resource-{index}"), Some("default"));
+        assigned.push(store.apply_event(EventType::Add, resource));
     }
     let (version, events) = store.get_events_from_sync_version(cursor).unwrap();
-    assert_eq!(version, 10);
+    assert_eq!(version, assigned[9]);
     assert_eq!(events.unwrap().len(), 10);
 
-    store.apply_event(EventType::Add, TestResource::new("resource-11", Some("default")), 11);
+    assigned.push(store.apply_event(EventType::Add, TestResource::new("resource-11", Some("default"))));
     assert_eq!(
         store.get_events_from_sync_version(cursor).unwrap_err(),
         WATCH_ERR_TOO_OLD_VERSION
     );
     // A cursor equal to the evicted version has already consumed that event.
-    let (version, events) = store.get_events_from_sync_version(1).unwrap();
-    assert_eq!(version, 11);
+    let (version, events) = store.get_events_from_sync_version(assigned[0]).unwrap();
+    assert_eq!(version, assigned[10]);
     assert_eq!(
         events
             .unwrap()
             .iter()
             .map(|event| event.sync_version)
             .collect::<Vec<_>>(),
-        (2..=11).collect::<Vec<_>>()
+        assigned[1..]
     );
     let (snapshot, version) = store.snapshot_owned();
-    assert_eq!(version, 11);
+    assert_eq!(version, assigned[10]);
     assert_eq!(snapshot.len(), 11);
 }
 
@@ -204,44 +206,46 @@ fn zero_cursor_expires_only_after_history_is_evicted() {
 fn stale_version_error_when_events_expired() {
     let mut store: EventStore<TestResource> = EventStore::new(50);
 
-    for version in 1..=60 {
-        let resource = TestResource::new(&format!("v{}", version), Some("default"));
-        store.apply_event(EventType::Add, resource, version);
+    let mut assigned = Vec::new();
+    for index in 1..=60 {
+        let resource = TestResource::new(&format!("v{index}"), Some("default"));
+        assigned.push(store.apply_event(EventType::Add, resource));
     }
 
     let err = store
-        .get_events_from_sync_version(5)
+        .get_events_from_sync_version(assigned[4])
         .expect_err("expected stale version error");
     assert_eq!(err, "TooOldVersion");
 
-    let (current_version, events_opt) = store.get_events_from_sync_version(55).unwrap();
+    let (current_version, events_opt) = store.get_events_from_sync_version(assigned[54]).unwrap();
     let events = events_opt.expect("expected events after catching up");
-    assert_eq!(current_version, 60);
+    assert_eq!(current_version, assigned[59]);
     let versions: Vec<u64> = events.iter().map(|ev| ev.sync_version).collect();
-    assert_eq!(versions, vec![56, 57, 58, 59, 60]);
+    assert_eq!(versions, assigned[55..]);
 }
 
 #[test]
 fn multiple_wraps_over_capacity() {
     let mut store: EventStore<TestResource> = EventStore::new(50);
 
-    for version in 1..=120 {
-        let resource = TestResource::new(&format!("value-{}", version), Some("default"));
-        store.apply_event(EventType::Add, resource, version);
+    let mut assigned = Vec::new();
+    for index in 1..=120 {
+        let resource = TestResource::new(&format!("value-{index}"), Some("default"));
+        assigned.push(store.apply_event(EventType::Add, resource));
     }
 
-    let (current_version, events_opt) = store.get_events_from_sync_version(110).unwrap();
+    let (current_version, events_opt) = store.get_events_from_sync_version(assigned[109]).unwrap();
     let events = events_opt.expect("expected events after wrap");
-    assert_eq!(current_version, 120);
+    assert_eq!(current_version, assigned[119]);
     let versions: Vec<u64> = events.iter().map(|ev| ev.sync_version).collect();
-    assert_eq!(versions, (111..=120).collect::<Vec<_>>());
+    assert_eq!(versions, assigned[110..]);
 
     for (offset, event) in events.iter().enumerate() {
         assert_eq!(event.data.name, format!("value-{}", 111 + offset as u64));
     }
 
     let err = store
-        .get_events_from_sync_version(10)
+        .get_events_from_sync_version(assigned[9])
         .expect_err("versions older than expire_sync_version should error");
     assert_eq!(err, "TooOldVersion");
 }
@@ -251,10 +255,10 @@ fn version_unexpect_error_when_requesting_future_version() {
     let mut store = make_store();
 
     let resource = TestResource::new("alpha", Some("default"));
-    store.apply_event(EventType::Add, resource, 1);
+    let head = store.apply_event(EventType::Add, resource);
 
     let err = store
-        .get_events_from_sync_version(99)
+        .get_events_from_sync_version(head + 1)
         .expect_err("requesting future version should error");
     assert_eq!(err, "VersionUnexpect");
 }
@@ -264,152 +268,117 @@ fn duplicate_resource_replaces_existing() {
     let mut store = make_store();
 
     // Add same resource twice with different versions
-    let resource1 = TestResource::new("test-route", Some("default"));
-    let resource2 = TestResource::new("test-route", Some("default"));
+    let resource1 = TestResource::with_key_and_value("test-route", "first", Some("default"));
+    let resource2 = TestResource::with_key_and_value("test-route", "second", Some("default"));
 
-    store.apply_event(EventType::Add, resource1.clone(), 1);
-    store.apply_event(EventType::Add, resource2.clone(), 2);
+    let first = store.apply_event(EventType::Add, resource1);
+    let second = store.apply_event(EventType::Add, resource2);
+    assert!(second > first);
 
     // Should only have one entry (the latest)
     let (snapshot, version) = store.snapshot_owned();
-    assert_eq!(version, 2);
+    assert_eq!(version, second);
     assert_eq!(snapshot.len(), 1);
-    assert_eq!(snapshot[0].name, "test-route");
+    assert_eq!(snapshot[0].name, "second");
 }
 
-/// An out-of-order explicit `sv` must be ADMITTED (with a warning), never dropped.
-///
-/// The store cannot repair ordering its caller broke -- the circular queue is in
-/// insertion order -- but it must not destroy data over it. Silently dropping a
-/// legitimate event is exactly the cache-residue incident this guard was rescoped to
-/// fix. The correct response to a broken invariant is a loud warning plus the data.
 #[test]
-fn out_of_order_explicit_version_is_admitted_not_dropped() {
+fn deleting_one_key_preserves_another_in_the_same_namespace() {
     let mut store = make_store();
+    let alpha = TestResource::new("alpha", Some("default"));
+    let beta = TestResource::new("beta", Some("default"));
+    store.apply_event(EventType::Add, alpha.clone());
+    let cursor = store.apply_event(EventType::Add, beta.clone());
+    let deleted = store.apply_event(EventType::Delete, alpha.clone());
 
-    store.apply_event(EventType::Add, TestResource::new("alpha", Some("default")), 100);
-    store.apply_event(EventType::Add, TestResource::new("beta", Some("default")), 200);
-
-    // A LOWER version for a DIFFERENT key: the caller broke queue monotonicity.
-    // `alpha`'s own last version is 100, so the per-key guard correctly allows this.
-    store.apply_event(EventType::Delete, TestResource::new("alpha", Some("default")), 150);
-
-    let (snapshot, _) = store.snapshot_owned();
-    let names: Vec<&str> = snapshot.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(
-        names,
-        ["beta"],
-        "alpha's delete carried a lower version than an unrelated resource's event, but it \
-             is not stale for alpha -- it must be applied, not dropped"
-    );
+    assert_eq!(store.snapshot_owned(), (vec![beta], deleted));
+    let (_, events) = store.get_events_from_sync_version(cursor).unwrap();
+    let events = events.unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(events[0].event_type, EventType::Delete));
+    assert_eq!(events[0].data, alpha);
+    assert_eq!(events[0].sync_version, deleted);
 }
 
-/// Regression: the stale-event guard must be scoped PER RESOURCE, not per kind.
-///
-/// Reproduces the 2026-07-17 integration failure (cache residue after wipe-all).
-/// Real trace from the controller log:
-///
-///   .129972  process_delete Gateway/invalid-ca-cert-gw  sv=4589  (slow: clearing 2 secret refs)
-///   .130127  process_delete Gateway/security-gateway    sv=4591  -> applied, store version = 4591
-///   .130811  process_delete Gateway/invalid-ca-cert-gw  sv=4589  -> DROPPED as "stale"
-///
-/// Two unrelated Gateways. The second delete was dropped because a *different*
-/// resource of the same kind had already pushed the store's single high-water
-/// mark past it, so the Gateway never learned about the deletion and kept the
-/// object in its cache forever.
+/// Regression for the 2026-07-17 wipe-all incident. A slow Gateway delete used
+/// to carry a version allocated before cleanup and could be dropped when an
+/// unrelated Gateway finished first. Both deletes must reach Watch in apply order.
 #[test]
-fn stale_guard_must_not_drop_events_for_a_different_resource() {
+fn delayed_delete_follows_an_unrelated_delete_in_watch_order() {
     let mut store = make_store();
-
     let slow = TestResource::new("invalid-ca-cert-gw", Some("edgion-test"));
     let fast = TestResource::new("security-gateway", Some("edgion-test"));
+    store.apply_event(EventType::Add, slow.clone());
+    let cursor = store.apply_event(EventType::Add, fast.clone());
+    let first = store.apply_event(EventType::Delete, fast.clone());
+    let second = store.apply_event(EventType::Delete, slow.clone());
 
-    store.apply_event(EventType::Add, slow.clone(), 4589);
-    store.apply_event(EventType::Add, fast.clone(), 4590);
-
-    // `fast` is deleted first and carries the higher version.
-    store.apply_event(EventType::Delete, fast, 4591);
-
-    // `slow`'s delete was allocated an EARLIER version but arrives LATER.
-    // It concerns a different key, so it must still be applied.
-    store.apply_event(EventType::Delete, slow, 4589);
-
-    let (snapshot, _) = store.snapshot_owned();
-    assert_eq!(
-        snapshot.len(),
-        0,
-        "both resources were deleted; a delete for one key must not be \
-             suppressed by a newer event for a different key. Residual: {:?}",
-        snapshot.iter().map(|r| &r.name).collect::<Vec<_>>()
-    );
+    assert!(cursor < first && first < second);
+    assert_eq!(store.snapshot_owned(), (vec![], second));
+    let (_, events) = store.get_events_from_sync_version(cursor).unwrap();
+    let events = events.unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(|e| matches!(e.event_type, EventType::Delete)));
+    assert_eq!(events[0].data, fast);
+    assert_eq!(events[0].sync_version, first);
+    assert_eq!(events[1].data, slow);
+    assert_eq!(events[1].sync_version, second);
 }
 
-/// A stale event (lower sync_version) must not overwrite state written by a newer event.
 #[test]
-fn stale_event_does_not_overwrite_newer_state() {
+fn same_key_updates_preserve_the_latest_snapshot_and_watch_payload() {
     let mut store = make_store();
+    let old = TestResource::with_key_and_value("test-route", "old-value", Some("default"));
+    let new = TestResource::with_key_and_value("test-route", "new-value", Some("default"));
+    let first = store.apply_event(EventType::Update, old);
+    let second = store.apply_event(EventType::Update, new.clone());
 
-    // Apply the "newer" event first (simulates the scheduler running v2 before v1)
-    // Use the same resource key to verify overwrite semantics on one object.
-    let newer = TestResource::with_key_and_value("test-route", "new-value", Some("default"));
-    store.apply_event(EventType::Update, newer.clone(), 10);
-
-    // Now attempt to apply a stale event with a lower sync_version
-    let stale = TestResource::with_key_and_value("test-route", "old-value", Some("default"));
-    store.apply_event(EventType::Update, stale.clone(), 5);
-
-    // The store must reflect the newer state, not the stale one
-    let (snapshot, version) = store.snapshot_owned();
-    assert_eq!(
-        version, 10,
-        "sync_version must stay at the newer value after a stale event is dropped"
-    );
-    assert_eq!(snapshot.len(), 1);
-    assert_eq!(
-        snapshot[0].name, "new-value",
-        "stale event must not overwrite newer state"
-    );
-
-    // The stale event must also not appear in the event queue
-    let (_, events_opt) = store.get_events_from_sync_version(0).unwrap();
-    let events = events_opt.expect("expected events");
-    assert_eq!(events.len(), 1, "only the newer event should be in the queue");
-    assert_eq!(events[0].sync_version, 10);
-    assert_eq!(events[0].data.name, "new-value");
+    assert!(first < second);
+    assert_eq!(store.snapshot_owned(), (vec![new.clone()], second));
+    let (head, events) = store.get_events_from_sync_version(first).unwrap();
+    assert_eq!(head, second);
+    let events = events.unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].sync_version, second);
+    assert_eq!(events[0].data, new);
+    assert!(matches!(events[0].event_type, EventType::Update));
 }
 
-/// When events arrive out of order (v2 before v1), the snapshot and version must
-/// reflect the highest-versioned write, not the last wall-clock write.
 #[test]
-fn out_of_order_apply_sequence_preserves_latest_data() {
+fn deleted_keys_leave_the_snapshot_and_age_out_of_watch_history() {
     let mut store = make_store();
+    let mut cursor = 0;
+    // A ten-event ring retains only the final five add/delete pairs.
+    for index in 0..100 {
+        let resource = TestResource::new(&format!("slice-{index}"), Some("default"));
+        store.apply_event(EventType::Add, resource.clone());
+        let deleted = store.apply_event(EventType::Delete, resource);
+        if index == 94 {
+            cursor = deleted;
+        }
+    }
 
-    // Simulate a scenario where v1 arrives first (normal order)
-    // Keep the same key across versions so data replacement is exercised.
-    let v1 = TestResource::with_key_and_value("test-route", "state-v1", Some("default"));
-    store.apply_event(EventType::Add, v1.clone(), 1);
+    assert!(store.keys().is_empty());
+    assert_eq!(store.expire_sync_version, cursor);
+    let (head, events) = store.get_events_from_sync_version(cursor).unwrap();
+    let events = events.unwrap();
+    assert_eq!(events.len(), 10);
+    for (offset, [add, delete]) in events.as_chunks::<2>().0.iter().enumerate() {
+        assert_eq!(add.data.name, format!("slice-{}", 95 + offset));
+        assert_eq!(add.data, delete.data);
+        assert!(matches!(add.event_type, EventType::Add));
+        assert!(matches!(delete.event_type, EventType::Delete));
+    }
 
-    // v3 arrives next (out of order - scheduler executed it before v2)
-    let v3 = TestResource::with_key_and_value("test-route", "state-v3", Some("default"));
-    store.apply_event(EventType::Update, v3.clone(), 3);
-
-    // v2 arrives last - must be dropped because version 3 is already committed
-    let v2 = TestResource::with_key_and_value("test-route", "state-v2", Some("default"));
-    store.apply_event(EventType::Update, v2.clone(), 2);
-
-    let (snapshot, version) = store.snapshot_owned();
-    assert_eq!(version, 3, "sync_version must be the highest seen");
-    assert_eq!(snapshot.len(), 1);
-    assert_eq!(
-        snapshot[0].name, "state-v3",
-        "data must reflect v3 (highest version), not the last-arriving v2"
-    );
-
-    // Event queue must contain v1 and v3 (v2 was dropped)
-    let (_, events_opt) = store.get_events_from_sync_version(0).unwrap();
-    let events = events_opt.expect("expected events");
-    let versions: Vec<u64> = events.iter().map(|e| e.sync_version).collect();
-    assert_eq!(versions, vec![1, 3], "only in-order events should be in the queue");
+    let recreated = TestResource::with_key_and_value("slice-0", "replacement", Some("default"));
+    let version = store.apply_event(EventType::Add, recreated.clone());
+    assert!(version > head);
+    assert_eq!(store.snapshot_owned(), (vec![recreated.clone()], version));
+    let (_, events) = store.get_events_from_sync_version(head).unwrap();
+    let events = events.unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].data, recreated);
+    assert_eq!(events[0].sync_version, version);
 }
 
 #[test]
@@ -418,8 +387,9 @@ fn sync_version_getter_tracks_applied_events() {
     assert_eq!(store.sync_version(), 0);
 
     let resource = TestResource::new("alpha", Some("default"));
-    store.apply_event(EventType::Add, resource, 7);
-    assert_eq!(store.sync_version(), 7);
+    let head = store.apply_event(EventType::Add, resource);
+    assert!(head > 0);
+    assert_eq!(store.sync_version(), head);
 
     store.clear();
     assert_eq!(store.sync_version(), 0);

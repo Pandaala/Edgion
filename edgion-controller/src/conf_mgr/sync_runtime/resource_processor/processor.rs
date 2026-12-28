@@ -455,17 +455,17 @@ where
         self.cache.list_owned().data
     }
 
-    /// Save resource to cache with an optional pre-assigned sync_version
-    pub fn save(&self, obj: K, sv: Option<u64>) {
-        self.cache.apply_change(ResourceChange::EventUpdate, obj, sv);
+    /// Save resource to cache
+    pub fn save(&self, obj: K) {
+        self.cache.apply_change(ResourceChange::EventUpdate, obj);
         self.stats_dirty.store(true, Ordering::Relaxed);
     }
 
-    /// Remove resource from cache by key with an optional pre-assigned sync_version
-    pub fn remove(&self, key: &str, sv: Option<u64>) {
+    /// Remove resource from cache by key
+    pub fn remove(&self, key: &str) {
         // Get the cached object first to properly delete
         if let Some(cached) = self.cache.get_by_key(key) {
-            self.cache.apply_change(ResourceChange::EventDelete, cached, sv);
+            self.cache.apply_change(ResourceChange::EventDelete, cached);
             self.stats_dirty.store(true, Ordering::Relaxed);
         }
     }
@@ -570,7 +570,7 @@ where
         let rv = edgion_resources::resource::meta::extract_version(obj.meta());
 
         // No `sv` field here: sync_version is drawn inside the store's write lock (see
-        // ServerCache::push_event), so it does not exist yet and must not be predicted.
+        // EventStore::advance_version), so it does not exist yet and must not be predicted.
         // Drawing it early for span correlation is what opened the reordering window that
         // got legitimate events discarded as stale. The cache_server's "apply change" log
         // line reports the assigned version and correlates to this span via kind + name/ns.
@@ -834,9 +834,7 @@ where
                     "Resource processed and saving"
                 );
 
-                // 11. Save to cache
-                // Use InitAdd during init phase (synchronous), EventUpdate at runtime (async).
-                // `None` means "assign sync_version at the store, under its write lock".
+                // 11. Publish synchronously. Only runtime writes append Watch events.
                 let previous_policy = parsed_obj
                     .policy()
                     .is_some()
@@ -850,10 +848,10 @@ where
                         ctx.requeue_changed_gateways([]).await;
                     }
                 } else if is_init {
-                    self.cache.apply_change(ResourceChange::InitAdd, parsed_obj, None);
+                    self.cache.apply_change(ResourceChange::InitAdd, parsed_obj);
                     self.stats_dirty.store(true, Ordering::Relaxed);
                 } else {
-                    self.save(parsed_obj, None);
+                    self.save(parsed_obj);
                 }
 
                 // Dependent handlers must observe the exact
@@ -924,7 +922,7 @@ where
             self.handler.on_delete(cached_obj, ctx).await;
 
             // 2. Remove from cache (sync_version assigned at the store)
-            self.remove(&key, None);
+            self.remove(&key);
 
             // 3. Requeue consumers only after they can observe the absence of
             // this exact generation in ServerCache.

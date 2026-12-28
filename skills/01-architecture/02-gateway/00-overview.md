@@ -305,7 +305,7 @@ edgion-gateway/src/
 ```
 Controller pushes resource changes
   → ConfigSyncClient receives gRPC Watch event
-    → ClientCache<T>.apply_change() updates CacheData
+    → Watch batch decoder applies versioned events to CacheData
       → Event compression (compress_events)
         → ConfHandler<T>.full_set() or partial_update()
           → Writes to runtime store (ArcSwap.store())

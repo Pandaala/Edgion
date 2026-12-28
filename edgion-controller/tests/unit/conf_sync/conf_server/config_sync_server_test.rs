@@ -110,7 +110,8 @@ async fn gateway_list_rechecks_publication_after_waiting_for_a_cold_fill() {
     for replace in [false, true] {
         let old = Arc::new(ConfigSyncServer::new());
         let cache = Arc::new(ServerCache::<Gateway>::new(8));
-        cache.apply_change(ResourceChange::InitAdd, gateway.clone(), Some(7));
+        cache.apply_change(ResourceChange::InitAdd, gateway.clone());
+        let old_version = cache.current_version();
         WatchObj::set_ready(cache.as_ref());
         old.register_watch_obj("Gateway", cache);
         let provider = Arc::new(Provider(RwLock::new(Some(old.clone()))));
@@ -142,9 +143,10 @@ async fn gateway_list_rechecks_publication_after_waiting_for_a_cold_fill() {
         assert_eq!(empty.sync_version, 0);
         assert_eq!(empty.data.as_ref(), b"[]");
 
-        fresh.apply_change(ResourceChange::EventAdd, gateway.clone(), Some(8));
+        fresh.apply_change(ResourceChange::EventAdd, gateway.clone());
         let valid = rpc.list(request(next.server_id())).await.unwrap().into_inner();
-        assert_eq!(valid.sync_version, 8);
+        assert!(valid.sync_version > old_version);
+        assert_eq!(valid.sync_version, fresh.current_version());
         let values: Vec<Gateway> = serde_json::from_slice(&valid.data).unwrap();
         assert_eq!(values.len(), 1);
         assert_eq!(values[0].metadata.name, gateway.metadata.name);

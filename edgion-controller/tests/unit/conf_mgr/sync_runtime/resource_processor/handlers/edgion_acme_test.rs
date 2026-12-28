@@ -34,7 +34,7 @@ fn make_ctx(secrets: HashMap<String, Secret>) -> (HandlerContext, Arc<Controller
         Arc::new(NoopGatewayHandler),
         runtime.clone(),
     ));
-    gateway_processor.save(make_gateway("default", "gw", vec![listener("http", 80, "HTTP")]), None);
+    gateway_processor.save(make_gateway("default", "gw", vec![listener("http", 80, "HTTP")]));
     runtime.processor_registry.register(gateway_processor);
     let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 20, runtime.clone());
     (ctx, runtime)
@@ -236,7 +236,7 @@ async fn status_echoes_with_unpersisted_conditions_do_not_notify_again() {
         runtime.clone(),
     ));
     let gateway = make_gateway("default", "gw", vec![listener("http", 8080, "HTTP")]);
-    gateway_processor.save(gateway, None);
+    gateway_processor.save(gateway);
     runtime.processor_registry.register(gateway_processor);
 
     // Deliberately never feed the computed conditions back into raw, as when
@@ -708,7 +708,7 @@ async fn test_parse_resolves_only_selected_http_listener() {
         Arc::new(NoopGatewayHandler),
         runtime.clone(),
     ));
-    replacement.save(gateway, None);
+    replacement.save(gateway);
     runtime.processor_registry.register(replacement);
 
     let mut acme = make_acme("default", "my-acme", "acme-account");
@@ -771,7 +771,7 @@ async fn test_parse_rejects_explicitly_ineligible_gateway_listeners() {
             Arc::new(NoopGatewayHandler),
             runtime.clone(),
         ));
-        replacement.save(gateway, None);
+        replacement.save(gateway);
         runtime.processor_registry.register(replacement);
         let parsed = match EdgionAcmeHandler::new()
             .parse(make_acme("default", "ownership", "account"), &ctx)
@@ -794,7 +794,7 @@ async fn test_cross_namespace_gateway_requires_exact_reference_grant() {
         Arc::new(NoopGatewayHandler),
         runtime.clone(),
     ));
-    replacement.save(make_gateway("infra", "gw", vec![listener("http", 80, "HTTP")]), None);
+    replacement.save(make_gateway("infra", "gw", vec![listener("http", 80, "HTTP")]));
     runtime.processor_registry.register(replacement);
     let mut resource = make_acme("apps", "ownership", "account");
     let AcmeChallenge::Http01 { gateway_ref, .. } = &mut resource.spec.challenge;

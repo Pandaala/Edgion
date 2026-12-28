@@ -134,7 +134,7 @@ fn install_backend_processor(
     let raw = Arc::new(crate::conf_mgr::sync_runtime::resource_processor::LocalRawStore::new());
     raw.upsert(key, Arc::new(backend.clone()));
     processor.set_raw_store(raw.clone());
-    processor.save(backend, None);
+    processor.save(backend);
     runtime.processor_registry.register(processor.clone());
     (processor, raw)
 }

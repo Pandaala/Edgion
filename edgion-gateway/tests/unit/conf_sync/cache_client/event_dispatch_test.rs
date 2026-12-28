@@ -686,14 +686,14 @@ fn cached_keys(cache: &ClientCache<ConfigMap>) -> Vec<String> {
 #[test]
 fn init_add_inserts_resource_into_cache() {
     let cache = new_client_cache();
-    cache.apply_change(ResourceChange::InitAdd, make_cm("ns1", "a"), None);
+    cache.apply_change(ResourceChange::InitAdd, make_cm("ns1", "a"));
     assert_eq!(cached_keys(&cache), vec!["ns1/a".to_string()]);
 }
 
 #[test]
 fn event_add_inserts_resource_into_cache() {
     let cache = new_client_cache();
-    cache.apply_change(ResourceChange::EventAdd, make_cm("ns1", "a"), None);
+    cache.apply_change(ResourceChange::EventAdd, make_cm("ns1", "a"));
     let stored = cache.get("ns1/a").expect("present");
     assert_eq!(stored.metadata.name.as_deref(), Some("a"));
 }
@@ -703,11 +703,11 @@ fn event_update_overwrites_existing_resource() {
     let cache = new_client_cache();
     let mut original = make_cm("ns1", "a");
     original.metadata.resource_version = Some("1".to_string());
-    cache.apply_change(ResourceChange::EventAdd, original, None);
+    cache.apply_change(ResourceChange::EventAdd, original);
 
     let mut updated = make_cm("ns1", "a");
     updated.metadata.resource_version = Some("2".to_string());
-    cache.apply_change(ResourceChange::EventUpdate, updated, None);
+    cache.apply_change(ResourceChange::EventUpdate, updated);
 
     assert_eq!(cache.len(), 1);
     let stored = cache.get("ns1/a").expect("present");
@@ -717,27 +717,27 @@ fn event_update_overwrites_existing_resource() {
 #[test]
 fn event_delete_removes_resource_from_cache() {
     let cache = new_client_cache();
-    cache.apply_change(ResourceChange::InitAdd, make_cm("ns1", "a"), None);
+    cache.apply_change(ResourceChange::InitAdd, make_cm("ns1", "a"));
     assert_eq!(cache.len(), 1);
-    cache.apply_change(ResourceChange::EventDelete, make_cm("ns1", "a"), None);
+    cache.apply_change(ResourceChange::EventDelete, make_cm("ns1", "a"));
     assert!(cache.is_empty());
 }
 
 #[test]
 fn init_start_signal_does_not_mutate_data() {
     let cache = new_client_cache();
-    cache.apply_change(ResourceChange::InitAdd, make_cm("ns1", "a"), None);
+    cache.apply_change(ResourceChange::InitAdd, make_cm("ns1", "a"));
     // InitStart is a signal, not a data event — must not change stored data.
-    cache.apply_change(ResourceChange::InitStart, make_cm("ns2", "b"), None);
+    cache.apply_change(ResourceChange::InitStart, make_cm("ns2", "b"));
     assert_eq!(cached_keys(&cache), vec!["ns1/a".to_string()]);
 }
 
 #[test]
 fn init_done_signal_does_not_mutate_data() {
     let cache = new_client_cache();
-    cache.apply_change(ResourceChange::InitAdd, make_cm("ns1", "a"), None);
+    cache.apply_change(ResourceChange::InitAdd, make_cm("ns1", "a"));
     // InitDone is a signal — same expectation as InitStart.
-    cache.apply_change(ResourceChange::InitDone, make_cm("ns2", "b"), None);
+    cache.apply_change(ResourceChange::InitDone, make_cm("ns2", "b"));
     assert_eq!(cached_keys(&cache), vec!["ns1/a".to_string()]);
 }
 
@@ -752,9 +752,9 @@ fn set_ready_marks_cache_ready() {
 #[test]
 fn multiple_resources_with_distinct_keys_coexist() {
     let cache = new_client_cache();
-    cache.apply_change(ResourceChange::InitAdd, make_cm("ns1", "a"), None);
-    cache.apply_change(ResourceChange::InitAdd, make_cm("ns1", "b"), None);
-    cache.apply_change(ResourceChange::InitAdd, make_cm("ns2", "a"), None);
+    cache.apply_change(ResourceChange::InitAdd, make_cm("ns1", "a"));
+    cache.apply_change(ResourceChange::InitAdd, make_cm("ns1", "b"));
+    cache.apply_change(ResourceChange::InitAdd, make_cm("ns2", "a"));
     // ns1/a and ns2/a share a name but different namespaces — both must
     // survive because key_name() includes the namespace prefix.
     assert_eq!(

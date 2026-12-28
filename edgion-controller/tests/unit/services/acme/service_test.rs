@@ -122,7 +122,7 @@ fn eligibility_runtime(processed: &mut EdgionAcme) -> Arc<ControllerRuntime> {
         Arc::new(NoopAcmeHandler),
         runtime.clone(),
     ));
-    acme_processor.save(processed.clone(), None);
+    acme_processor.save(processed.clone());
     runtime.processor_registry.register(acme_processor);
     runtime
 }
@@ -342,7 +342,7 @@ fn publish_test_gateway(runtime: &Arc<ControllerRuntime>, gateway: Gateway) {
         Arc::new(NoopGatewayHandler),
         runtime.clone(),
     ));
-    processor.save(gateway, None);
+    processor.save(gateway);
     runtime.processor_registry.register(processor);
 }
 
@@ -1096,7 +1096,7 @@ async fn admitted_attempt_survives_gateway_republication_but_rejects_a_new_liste
         Arc::new(NoopAcmeHandler),
         runtime.clone(),
     ));
-    replacement_acme.save(processed, None);
+    replacement_acme.save(processed);
     runtime.processor_registry.register(replacement_acme);
 
     assert!(matches!(
@@ -1595,7 +1595,7 @@ async fn issuance_eligibility_requires_matching_source_and_live_listeners() {
         Arc::new(NoopGatewayHandler),
         runtime.clone(),
     ));
-    no_http.save(no_http_gateway, None);
+    no_http.save(no_http_gateway);
     runtime.processor_registry.register(no_http);
     assert_eq!(
         evaluate_issuance_eligibility(&raw, "default/test", &runtime),
@@ -1625,7 +1625,7 @@ async fn issuance_eligibility_rejects_current_false_condition() {
         Arc::new(NoopAcmeHandler),
         runtime.clone(),
     ));
-    replacement.save(processed, None);
+    replacement.save(processed);
     runtime.processor_registry.register(replacement);
     assert_eq!(
         evaluate_issuance_eligibility(&raw, "default/test", &runtime),
@@ -2154,7 +2154,7 @@ async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_wr
         ));
         let mut gateway = test_gateway();
         gateway.metadata.namespace = Some(namespace.clone());
-        gateways.save(gateway, None);
+        gateways.save(gateway);
         runtime.processor_registry.register(gateways);
         let mut processed = acme.clone();
         processed.spec.resolved_listener_attachments =
@@ -2185,7 +2185,7 @@ async fn actual_generated_outputs_preserve_destinations_preflight_and_partial_wr
         ));
         // API reads carry explicit namespaces even when the immutable input defaulted it.
         processed.metadata.namespace = Some(namespace.clone());
-        owners.save(processed, None);
+        owners.save(processed);
         runtime.processor_registry.register(owners);
         let output_calls = Arc::new(Mutex::new(Vec::new()));
         let writes = Arc::new(Mutex::new(Vec::new()));

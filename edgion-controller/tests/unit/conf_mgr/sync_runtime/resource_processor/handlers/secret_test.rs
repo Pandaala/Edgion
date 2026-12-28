@@ -1135,7 +1135,7 @@ async fn acme_account_secret_events_recover_bare_material_and_ambiguity_without_
         ));
         let mut gateway: Gateway = serde_json::from_value(serde_json::json!({"metadata":{"name":"edge","namespace":"default","generation":1},"spec":{"gatewayClassName":"edgion","listeners":[{"name":"http","port":80,"protocol":"HTTP"}]}})).unwrap();
         gateway.spec.current_status = Some(serde_json::from_value(serde_json::json!({"listeners":[{"name":"http","supportedKinds":[],"attachedRoutes":0,"conditions":[]}]})).unwrap());
-        gateways.save(gateway, None);
+        gateways.save(gateway);
         runtime.processor_registry.register(gateways);
         let sources = Arc::new(ResourceProcessor::<Secret>::new(
             "Secret",

@@ -35,6 +35,7 @@ before applying a decision to current code.
 - [Bounded List and Watch payload compression](regression-guards/bounded-payload-compression.md)
 - [Complete per-kind List response deadline](regression-guards/list-response-deadline.md)
 - [Watch batch reuse](regression-guards/watch-batch-reuse.md)
+- [Controller event versions and deleted keys](regression-guards/event-store-version-retention.md)
 
 - [Initial resource documents are consumed by phase](regression-guards/initial-documents-consumed-by-phase.md)
 - [Transactional Controller channel selection](regression-guards/transactional-controller-channel-selection.md)

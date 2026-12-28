@@ -566,7 +566,7 @@ async fn sole_file_delete_removes_resource_and_status() {
     // Prior state: resource in cache + a persisted .status file, no spec
     // file on disk (the file was just deleted by the operator).
     let route = make_route("default", "r1");
-    processor.save(route, None);
+    processor.save(route);
     status_handler
         .write_status_value("HTTPRoute", "default/r1", &serde_json::json!({"parents": []}))
         .await
@@ -630,7 +630,7 @@ async fn delete_then_recreate_before_dequeue_reapplies() {
     // file for the same key reappears before the worker dequeues — the
     // level-triggered outcome must be re-apply, not delete.
     let v1 = make_route("default", "r1");
-    processor.save(v1, None);
+    processor.save(v1);
 
     // Recreate on disk at the canonical fallback path (registry has no
     // record, so the worker falls back to build_resource_path_from_key).
@@ -856,7 +856,7 @@ async fn valid_to_malformed_to_repair_revokes_then_recovers_via_worker() {
         .await
         .unwrap();
     raw_store.upsert(key.to_string(), Arc::new(v1.clone()));
-    processor.save(v1, None);
+    processor.save(v1);
 
     raw_store.remove(key);
     store_runtime_invalid(
@@ -1033,7 +1033,7 @@ async fn worker_read_failure_removes_raw_generation_and_plain_requeue_repairs_it
         .await
         .unwrap();
     raw_store.upsert(key.to_string(), Arc::new(prior.clone()));
-    processor.save(prior, None);
+    processor.save(prior);
     assert!(processor.get_raw_any(key).is_some());
     assert!(processor.get(key).is_some());
 

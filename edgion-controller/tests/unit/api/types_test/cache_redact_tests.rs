@@ -33,7 +33,7 @@ fn make_link_sys_cache() -> ServerCache<LinkSys> {
         status: None,
     };
 
-    cache.apply_change(ResourceChange::InitAdd, link_sys, Some(1));
+    cache.apply_change(ResourceChange::InitAdd, link_sys);
     cache
 }
 

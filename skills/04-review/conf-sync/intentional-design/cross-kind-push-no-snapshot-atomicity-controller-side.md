@@ -12,15 +12,14 @@ knowledge_type: intentional-design
 ## Conclusion
 
 Edgion's `ConfigSyncServer` maintains one `ServerCache<T>` per resource kind, each
-with its own process-wide-monotonic `sync_version`
-(`resource_version::next_resource_version()` —
-`edgion-controller/src/conf_sync/cache_server/cache.rs:371`). Every resource-change
+with its own head drawn by `EventStore::advance_version` from a shared
+process-wide counter under that store's write lock. Every runtime resource-change
 branch of `apply_change()` (Add/Update/Delete) emits via `push_event`, which
-immediately calls `notify.notify_waiters()` (`cache.rs:275`), so logically
+calls `notify.notify_waiters()` after the write, so logically
 coupled changes that span kinds (e.g. adding an HTTPRoute that references a new
 Service, or rotating a cert that touches both the Secret and the Gateway) are
-delivered to Gateway watchers as separate incremental pushes with consecutive but
-independent `sync_version` values. There is no "this batch of changes is complete"
+delivered to Gateway watchers as separate incremental pushes. Their
+`sync_version` values can have gaps. There is no "this batch of changes is complete"
 barrier in the gRPC stream, unlike Envoy xDS `SnapshotCache` / Istio `PushContext`
 which version all resource types into one atomic snapshot.
 
@@ -97,7 +96,7 @@ Re-open (as a `tasks/todo/` feature, not a review fix) only if:
 ## Reference Cases
 
 - `tasks/review-envoy/controller-04-no-cross-kind-snapshot-atomicity.md` (closed 2026-06-14, ⚠️ accepted-tradeoff)
-- `edgion-controller/src/conf_sync/cache_server/cache.rs` (`apply_change` → `notify_waiters`, per-kind `next_resource_version`)
+- [Controller cache write ordering](../../../01-architecture/01-controller/07-cache-server.md#write-ordering)
 - `edgion-controller/src/conf_sync/conf_server/config_sync_server.rs` (per-kind `ServerCache<T>`)
 - [[cross-kind-dependency-ordering-not-enforced]] (sync-02 — gateway/watch-side mirror; same tradeoff, push-epoch rejected)
 - [[partial-update-inconsistency-windows]] (runtime F-005 — cross-store rebuild ordering, same self-heal rationale)

@@ -99,7 +99,7 @@ async fn real_grpc_transports_large_waf_snapshots_and_watch_batches() {
     // One sequential test keeps the large payload fixtures from running concurrently.
     let bundle = large_bundle();
     let cache = Arc::new(ServerCache::<EdgionConfigData>::new(32));
-    cache.apply_change(ResourceChange::EventAdd, resource(0, &bundle), Some(1));
+    cache.apply_change(ResourceChange::EventAdd, resource(0, &bundle));
     WatchObj::set_ready(cache.as_ref());
     let server = Arc::new(ConfigSyncServer::new());
     server.register_all(HashMap::from([(KIND.into(), cache.clone() as Arc<dyn WatchObj>)]));
@@ -133,7 +133,9 @@ async fn real_grpc_transports_large_waf_snapshots_and_watch_batches() {
     assert_eq!(response.encoding, PayloadEncoding::Identity as i32);
     assert!(response.data.len() > 4 * MIB);
     assert!(response.data.len() < COMPRESSION_THRESHOLD);
-    assert_eq!(response.sync_version, 1);
+    let cursor = response.sync_version;
+    assert!(cursor > 0);
+    assert_eq!(cursor, cache.current_version());
     assert_eq!(response.server_id, server_id);
     let decoded = payload::decode(response.data, response.encoding, response.uncompressed_size)
         .await
@@ -144,20 +146,19 @@ async fn real_grpc_transports_large_waf_snapshots_and_watch_batches() {
     drop((initial, decoded));
 
     // Queue a batch before opening Watch so the production ring buffer sends one large batch.
+    let mut versions = Vec::new();
     for index in 1..13 {
-        cache.apply_change(
-            ResourceChange::EventAdd,
-            resource(index, &bundle),
-            Some(index as u64 + 1),
-        );
+        cache.apply_change(ResourceChange::EventAdd, resource(index, &bundle));
+        versions.push(cache.current_version());
     }
+    assert!(versions[0] > cursor && versions.windows(2).all(|pair| pair[0] < pair[1]));
     let mut watch = client
         .watch(WatchRequest {
             key: String::new(),
             kind: KIND.into(),
             client_id: "large-payload-test".into(),
             client_name: "large-payload-test".into(),
-            from_version: 1,
+            from_version: cursor,
             expected_server_id: server_id.clone(),
         })
         .await
@@ -172,7 +173,7 @@ async fn real_grpc_transports_large_waf_snapshots_and_watch_batches() {
     assert_eq!(response.encoding, PayloadEncoding::Zstd as i32);
     assert!(response.uncompressed_size > COMPRESSION_THRESHOLD as u64);
     assert!(response.data.len() < response.uncompressed_size as usize);
-    assert_eq!(response.sync_version, 13);
+    assert_eq!(response.sync_version, cache.current_version());
     assert_eq!(response.server_id, server_id);
     let decoded = payload::decode(response.data, response.encoding, response.uncompressed_size)
         .await
@@ -181,7 +182,7 @@ async fn real_grpc_transports_large_waf_snapshots_and_watch_batches() {
     assert_eq!(events.len(), 12);
     for (index, event) in events.iter().enumerate() {
         assert_eq!(event.event_type, "add");
-        assert_eq!(event.sync_version, index as u64 + 2);
+        assert_eq!(event.sync_version, versions[index]);
         assert_eq!(
             event.data.metadata.name.as_deref(),
             Some(format!("bundle-{}", index + 1).as_str())
@@ -192,6 +193,7 @@ async fn real_grpc_transports_large_waf_snapshots_and_watch_batches() {
 
     // Aggregate snapshots beyond the removed 64 MiB business cap still round-trip intact.
     let response = client.list(list_request(&server_id)).await.unwrap().into_inner();
+    assert_eq!(response.sync_version, cache.current_version());
     assert_eq!(response.encoding, PayloadEncoding::Zstd as i32);
     assert!(response.uncompressed_size > 64 * MIB as u64);
     let decoded = payload::decode(response.data, response.encoding, response.uncompressed_size)
@@ -206,7 +208,7 @@ async fn real_grpc_transports_large_waf_snapshots_and_watch_batches() {
 
     let (first, version, _) = server.list_grpc_cached(KIND).await.unwrap();
     let (second, next_version, _) = server.list_grpc_cached(KIND).await.unwrap();
-    assert_eq!(version, 13);
+    assert_eq!(version, response.sync_version);
     assert_eq!(next_version, version);
     assert_eq!(first.encoding, PayloadEncoding::Zstd as i32);
     assert_eq!(

@@ -97,7 +97,7 @@ fn check_worker_recovery(mutation: Mutation) {
                 let processor = Arc::new(ResourceProcessor::new(kind, 8, Arc::new(handler), runtime.clone()));
                 runtime.processor_registry.register(processor.clone());
                 if old && matches!(mutation, Mutation::Delete) {
-                    processor.save(yaml_serde::from_str(content).unwrap(), None);
+                    processor.save(yaml_serde::from_str(content).unwrap());
                 }
                 let (events, rx) = mpsc::channel(4);
                 let controller = backend.launch(kind, processor, rx, signal);

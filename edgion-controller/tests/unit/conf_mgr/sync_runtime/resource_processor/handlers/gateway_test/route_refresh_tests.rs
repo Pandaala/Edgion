@@ -751,7 +751,7 @@ async fn equivalent_gateway_parents_use_one_evaluation_per_route() {
             // serving_gateway has already read the publication when it checks the raw UID.
             if self.reads.fetch_add(1, Ordering::Relaxed) == 0 {
                 self.cache
-                    .apply_change(ResourceChange::EventUpdate, (*self.restricted).clone(), None);
+                    .apply_change(ResourceChange::EventUpdate, (*self.restricted).clone());
             }
             Some(self.restricted.clone())
         }
@@ -812,9 +812,7 @@ async fn equivalent_gateway_parents_use_one_evaluation_per_route() {
     let mut http: HTTPRoute = serde_json::from_value(source.clone()).unwrap();
     let mut grpc: GRPCRoute = serde_json::from_value(source).unwrap();
     for http_route in [true, false] {
-        store
-            .cache
-            .apply_change(ResourceChange::EventUpdate, allowed.clone(), None);
+        store.cache.apply_change(ResourceChange::EventUpdate, allowed.clone());
         store.reads.store(0, Ordering::Relaxed);
         for (reads, accepted, count) in [(1, "True", 1), (2, "False", 0)] {
             let (parents, grants) = if http_route {
@@ -902,7 +900,7 @@ async fn route_grants_share_namespace_labels_across_parents_and_refresh_on_next_
     let first = gateway(json!(listeners));
     let mut second = first.clone();
     second.metadata.name = Some("second".into());
-    gateways.save(first, None);
+    gateways.save(first);
     let second = Arc::new(second);
 
     let source = json!({

@@ -41,11 +41,13 @@ does not retain a central watcher list.
 
 ### sync_version
 
-`sync_version` is a globally monotonically increasing version number (produced by `utils::next_resource_version()`), independent of the K8s `resourceVersion`. Each write assigns a new version, which is used for:
+`EventStore::advance_version` allocates a fresh `sync_version` from the Controller's
+process-wide `resource_version::next_resource_version()` counter on each write.
+Persisted resource versions can raise the counter floor during initialization.
+Other stores can draw intervening numbers, so a kind's versions can have gaps.
 
 - Watcher incremental sync: the client reports `from_version`; the server returns all events newer than that version
 - Stale detection: when the client version is too old (events have already been overwritten in the ring buffer), a `TooOldVersion` error is returned
-- Stale detection on write uses the last version for the same resource key. The kind-wide version is a high-water mark.
 
 ### Watcher Tasks
 
@@ -75,8 +77,8 @@ the next change. Expired cursors still trigger a full List.
 
 An append, a clear, or initialization advancing the head detaches the slot.
 Previously selected readers may finish their batch, even across a concurrent
-write. An old fill can publish only to its own readers. Equal numeric versions
-after an append or reset cannot identify the same ring contents. If a producer
+write. An old fill can publish only to its own readers. The same subscriber
+cursor can select different contents after an append or reset. If a producer
 exits before publishing, subscribers resume from their original cursor. A fill
 that fails or exceeds admission uses up this ring state's sharing opportunity.
 Subsequent readers can take their own snapshots until the next invalidation.
@@ -109,7 +111,8 @@ pub struct EventStore<T> {
     start_index: usize,                 // start of valid events
     end_index: usize,                   // next write position
     sync_version: u64,                  // current maximum version
-    expire_sync_version: u64,           // smallest expired version
+    expire_sync_version: u64,           // last evicted event version
+    watch_batch: WatchBatchCache,       // shared window for the current ring
     data: HashMap<String, T>,           // full resource snapshot (key → latest resource)
 }
 ```
@@ -124,12 +127,14 @@ pub struct EventStore<T> {
 - The `sync_version` of an overwritten event is recorded as `expire_sync_version`
 - When a client requests `from_version < expire_sync_version`, a `TooOldVersion` error is returned, triggering a full client re-sync
 
-### Out-of-order Protection (Stage A)
+### Write ordering
 
-`apply_event()` drops an incoming version older than the last version applied to
-the same key. It warns on an admitted out-of-order version for another key.
-Production writers allocate versions under the store write lock so ring order
-matches allocation order.
+`ServerCache` holds the store write lock across version allocation and mutation.
+`init_add` and `apply_event` return the assigned version to the caller for logging.
+Callers cannot preassign a version before cleanup or lock acquisition. Ring order
+therefore matches version order even when unrelated writes interleave. A delete
+removes the live key and records the event in the bounded ring. The store keeps
+no per-key version history. The per-kind worker still owns source reconciliation.
 
 ### Query Interface
 
@@ -138,7 +143,7 @@ matches allocation order.
 | `prepare_json_watch(from)` | Validate the cursor and select the batch of events newer than `from` at the current head |
 | `snapshot_owned()` | Return a full resource snapshot (cloned) |
 | `get_by_key(key)` | Get a single resource by key |
-| `init_add(version, resource)` | Init-phase write (does not enter the ring buffer) |
+| `init_add(resource)` | Init-phase write (does not enter the ring buffer) |
 
 ## WatchObj trait
 

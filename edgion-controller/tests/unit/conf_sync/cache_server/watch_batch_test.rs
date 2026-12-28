@@ -121,31 +121,29 @@ async fn oversized_payload_and_serialization_error_are_shared_only_with_waiters(
 #[tokio::test]
 async fn old_fill_cannot_publish_into_rebuilt_ring_or_replace_a_different_window() {
     let mut store = EventStore::new(10);
-    store.apply_event(EventType::Add, config_map("obsolete"), 2);
-    let old = store.prepare_json_watch(1).unwrap().1.unwrap();
+    let obsolete = store.apply_event(EventType::Add, config_map("obsolete"));
+    let old = store.prepare_json_watch(0).unwrap().1.unwrap();
     store.clear();
-    store.apply_event(EventType::Add, config_map("one"), 1);
-    store.apply_event(EventType::Add, config_map("two"), 2);
-    let hot = store.prepare_json_watch(1).unwrap().1.unwrap();
-    let slow = store.prepare_json_watch(0).unwrap().1.unwrap();
+    let first = store.apply_event(EventType::Add, config_map("one"));
+    assert!(first > obsolete);
+    store.apply_event(EventType::Add, config_map("two"));
+    // Reuse the same cursor across generations while the old fill is pending.
+    let hot = store.prepare_json_watch(0).unwrap().1.unwrap();
+    let later = store.prepare_json_watch(first).unwrap().1.unwrap();
     let hot = hot.resolve().await.unwrap().unwrap();
-    let slow = slow.resolve().await.unwrap().unwrap();
+    let later = later.resolve().await.unwrap().unwrap();
     let old = old.resolve().await.unwrap().unwrap();
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&slow)
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&hot).unwrap()[0]["data"]["metadata"]["name"],
-        "two"
-    );
-    assert_ne!(old, hot);
+    let old_events: Vec<serde_json::Value> = serde_json::from_slice(&old).unwrap();
+    let hot_events: Vec<serde_json::Value> = serde_json::from_slice(&hot).unwrap();
+    let later_events: Vec<serde_json::Value> = serde_json::from_slice(&later).unwrap();
+    assert_eq!(old_events.len(), 1);
+    assert_eq!(old_events[0]["data"]["metadata"]["name"], "obsolete");
+    assert_eq!(hot_events.len(), 2);
+    assert_eq!(hot_events[0]["data"]["metadata"]["name"], "one");
+    assert_eq!(hot_events[1]["data"]["metadata"]["name"], "two");
+    assert_eq!(later_events, hot_events[1..]);
     let hit = store
-        .prepare_json_watch(1)
+        .prepare_json_watch(0)
         .unwrap()
         .1
         .unwrap()
@@ -155,10 +153,10 @@ async fn old_fill_cannot_publish_into_rebuilt_ring_or_replace_a_different_window
         .unwrap();
     assert_eq!(hot.as_ptr(), hit.as_ptr());
 
-    // An explicit equal version can still append another event to the same window.
-    store.apply_event(EventType::Add, config_map("also-two"), 2);
+    // The same cursor must see a fresh window after an append.
+    let third = store.apply_event(EventType::Add, config_map("three"));
     let updated = store
-        .prepare_json_watch(1)
+        .prepare_json_watch(0)
         .unwrap()
         .1
         .unwrap()
@@ -166,15 +164,17 @@ async fn old_fill_cannot_publish_into_rebuilt_ring_or_replace_a_different_window
         .await
         .unwrap()
         .unwrap();
-    let updated: serde_json::Value = serde_json::from_slice(&updated).unwrap();
-    assert_eq!(updated.as_array().unwrap().len(), 2);
-    assert_eq!(updated[1]["data"]["metadata"]["name"], "also-two");
+    let updated: Vec<serde_json::Value> = serde_json::from_slice(&updated).unwrap();
+    assert_eq!(updated.len(), 3);
+    assert_eq!(updated[..2], hot_events);
+    assert_eq!(updated[2]["data"]["metadata"]["name"], "three");
+    assert_eq!(updated[2]["sync_version"], third);
 }
 
 #[tokio::test]
 async fn init_add_advancing_only_the_head_invalidates_the_window_and_preserves_events_lost() {
     let mut store = EventStore::new(10);
-    store.apply_event(EventType::Add, config_map("one"), 1);
+    let first = store.apply_event(EventType::Add, config_map("one"));
     let hot = store
         .prepare_json_watch(0)
         .unwrap()
@@ -184,15 +184,16 @@ async fn init_add_advancing_only_the_head_invalidates_the_window_and_preserves_e
         .await
         .unwrap()
         .unwrap();
-    store.init_add(2, config_map("initial"));
+    let initialized = store.init_add(config_map("initial"));
+    assert!(initialized > first);
 
     // Starting at the old head, there is no ring event to explain the version jump.
-    let (head, empty) = store.prepare_json_watch(1).unwrap();
-    assert_eq!(head, 2);
+    let (head, empty) = store.prepare_json_watch(first).unwrap();
+    assert_eq!(head, initialized);
     assert!(empty.is_none());
 
     let (head, new) = store.prepare_json_watch(0).unwrap();
-    assert_eq!(head, 2);
+    assert_eq!(head, initialized);
     let new = new.unwrap().resolve().await.unwrap().unwrap();
     assert_eq!(hot, new);
     assert_ne!(hot.as_ptr(), new.as_ptr(), "the former generation must not be retained");

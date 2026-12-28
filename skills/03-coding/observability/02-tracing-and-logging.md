@@ -114,10 +114,10 @@ self.process_resource_inner(obj, ctx, is_init, existing_status_json)
     .await
 ```
 
-All logs inside the span inherit `kind/name/ns/rv` automatically — **do not repeat those fields manually**; just write the message and extra fields (such as `error`, `reason`, `phase`).
+The resource span supplies `kind/name/ns/rv` and the delete span supplies `kind/key`. Inner logs only need the message and extra fields such as `error`, `reason` or `phase`.
 
 **These spans deliberately do NOT carry `sv`.** `sync_version` is drawn inside the event store's
-write lock (`ServerCache::push_event`), so it does not exist when the span opens and must not be
+write lock (`EventStore::advance_version`), so it does not exist when the span opens and must not be
 predicted. It used to be allocated early precisely so the span could carry it — and that early
 allocation is what let a parallel task overtake the write and get a legitimate Delete discarded as
 "stale", stranding a deleted Gateway in the data plane's cache. To correlate a span with the version

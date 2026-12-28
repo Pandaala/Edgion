@@ -8,7 +8,6 @@ use tokio::sync::{mpsc, Notify};
 use super::store::EventStore;
 use super::types::{EventType, ListData};
 use super::watch_batch::JsonWatchBatch;
-use crate::conf_mgr::sync_runtime::resource_version;
 use crate::conf_sync::conf_server::{WatchObj, WatchResponseSimple};
 use edgion_common::conf_sync::traits::{CacheEventDispatch, ResourceChange};
 use edgion_resources::ResourceMeta;
@@ -101,23 +100,8 @@ impl<T: ResourceMeta + Resource + Send + Sync> ServerCache<T> {
         self.len() == 0
     }
 
-    /// Add event to the circular queue.
-    ///
-    /// Applies the event inline (synchronously) instead of spawning a new task,
-    /// guaranteeing that write order follows the caller's invocation order and
-    /// eliminating the tokio-scheduler-induced reordering window that could cause
-    /// stale state to overwrite newer state in the EventStore.
-    ///
-    /// Draws `sync_version` from the global counter **while holding the store's write lock**
-    /// (unless the caller pins one via `sv`), so allocation order is identical to apply order
-    /// for every caller, task and thread. Drawing it earlier -- as the resource processor
-    /// used to, up to ~839us before the write -- let a parallel task land a higher version
-    /// first, which the store's then-kind-wide stale guard treated as grounds to discard the
-    /// event entirely.
-    ///
-    /// Returns the version actually assigned, so the caller can log the real value rather
-    /// than one picked before the write.
-    fn push_event(&self, event_type: EventType, resource: T, sv: Option<u64>) -> u64
+    /// Apply synchronously and release the write lock before waking subscribers.
+    fn push_event(&self, event_type: EventType, resource: T) -> u64
     where
         T: Clone + Send + 'static,
     {
@@ -127,12 +111,7 @@ impl<T: ResourceMeta + Resource + Send + Sync> ServerCache<T> {
             tracing::trace!("Pushing event while cache not yet ready (expected during initial sync)");
         }
 
-        let sync_version = {
-            let mut store_guard = self.store.write();
-            let sync_version = sv.unwrap_or_else(resource_version::next_resource_version);
-            store_guard.apply_event(event_type, resource, sync_version);
-            sync_version
-        };
+        let sync_version = self.store.write().apply_event(event_type, resource);
         self.notify.notify_waiters();
         sync_version
     }
@@ -255,7 +234,7 @@ where
 }
 
 impl<T: ResourceMeta + Resource + Clone + Send + Sync + 'static> CacheEventDispatch<T> for ServerCache<T> {
-    fn apply_change(&self, change: ResourceChange, resource: T, sv: Option<u64>)
+    fn apply_change(&self, change: ResourceChange, resource: T)
     where
         T: Resource + Send + 'static,
     {
@@ -263,11 +242,6 @@ impl<T: ResourceMeta + Resource + Clone + Send + Sync + 'static> CacheEventDispa
         let name = resource.name_any();
         let namespace = resource.namespace();
 
-        // The version is drawn inside the store's write lock -- by push_event, or by the
-        // InitAdd arm below -- never here. Drawing it before taking the lock reopens the
-        // reordering window that let a parallel task overtake this one and get this event
-        // discarded as "stale". InitStart/InitDone carry no resource data and allocate
-        // nothing; they previously burned a counter value for no reason.
         let sync_version = match change {
             ResourceChange::InitStart => {
                 // Signal only: log initialization start
@@ -288,15 +262,10 @@ impl<T: ResourceMeta + Resource + Clone + Send + Sync + 'static> CacheEventDispa
                 );
                 return;
             }
-            ResourceChange::InitAdd => {
-                let mut store_guard = self.store.write();
-                let sync_version = sv.unwrap_or_else(resource_version::next_resource_version);
-                store_guard.init_add(sync_version, resource);
-                sync_version
-            }
-            ResourceChange::EventAdd => self.push_event(EventType::Add, resource, sv),
-            ResourceChange::EventUpdate => self.push_event(EventType::Update, resource, sv),
-            ResourceChange::EventDelete => self.push_event(EventType::Delete, resource, sv),
+            ResourceChange::InitAdd => self.store.write().init_add(resource),
+            ResourceChange::EventAdd => self.push_event(EventType::Add, resource),
+            ResourceChange::EventUpdate => self.push_event(EventType::Update, resource),
+            ResourceChange::EventDelete => self.push_event(EventType::Delete, resource),
         };
 
         tracing::info!(

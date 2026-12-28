@@ -121,7 +121,7 @@ async fn ordinary_http_and_grpc_parent_acceptance_and_resolution_ignore_listener
         };
         raw.upsert("apps/gateway".into(), Arc::new(gateway.clone()));
         if rejected_listeners != 0 {
-            processor.save(gateway.clone(), None);
+            processor.save(gateway.clone());
         }
         for kind in [ResourceKind::HTTPRoute, ResourceKind::GRPCRoute] {
             let accepted = validate_parent_ref_accepted("apps", &parent, None, kind.as_str(), &runtime);
@@ -867,7 +867,7 @@ async fn extension_lookup_registers_before_desired_generation_read_and_rejects_i
         }))
         .unwrap()
     };
-    processor.save(make_plugins(true, 1), None);
+    processor.save(make_plugins(true, 1));
     raw.upsert("apps/bundle".into(), Arc::new(make_plugins(false, 2)));
     assert_eq!(
         inspect(field),

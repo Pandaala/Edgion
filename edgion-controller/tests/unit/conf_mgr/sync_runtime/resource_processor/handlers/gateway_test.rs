@@ -1954,7 +1954,7 @@ async fn attachment_dependency_barrier_covers_publish_unpublish_and_same_key_rec
     };
     assert!(unpublished.spec.resolved_listener_attachments.is_none());
 
-    gateway_processor.save(gateway.clone(), None);
+    gateway_processor.save(gateway.clone());
     gateway_handler.after_publish(&gateway, &ctx).await;
     let queued = tokio::time::timeout(std::time::Duration::from_secs(1), tls_processor.workqueue().dequeue())
         .await
@@ -1974,12 +1974,12 @@ async fn attachment_dependency_barrier_covers_publish_unpublish_and_same_key_rec
     let delayed = &tls_processor.workqueue().metrics().delayed_total;
     let scheduled = delayed.load(std::sync::atomic::Ordering::Relaxed);
     gateway.metadata.generation = Some(2);
-    gateway_processor.save(gateway.clone(), None);
+    gateway_processor.save(gateway.clone());
     gateway_handler.after_publish(&gateway, &ctx).await;
     assert!(tls_processor.workqueue().is_empty());
     assert_eq!(delayed.load(std::sync::atomic::Ordering::Relaxed), scheduled);
 
-    gateway_processor.remove("test-ns/gateway", None);
+    gateway_processor.remove("test-ns/gateway");
     gateway_handler.after_unpublish(&gateway, &ctx).await;
     let deleted = tokio::time::timeout(std::time::Duration::from_secs(1), tls_processor.workqueue().dequeue())
         .await
@@ -1994,7 +1994,7 @@ async fn attachment_dependency_barrier_covers_publish_unpublish_and_same_key_rec
     assert!(withdrawn.spec.resolved_listener_attachments.is_none());
 
     gateway.metadata.uid = Some("uid-2".into());
-    gateway_processor.save(gateway.clone(), None);
+    gateway_processor.save(gateway.clone());
     gateway_handler.after_publish(&gateway, &ctx).await;
     let recreated = tokio::time::timeout(std::time::Duration::from_secs(1), tls_processor.workqueue().dequeue())
         .await

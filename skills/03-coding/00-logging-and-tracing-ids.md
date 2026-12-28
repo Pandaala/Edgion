@@ -17,11 +17,11 @@ Controller                         Gateway (Data Plane)
 ┌──────────────────┐               ┌──────────────────────────┐
 │ ResourceProcessor│               │ event_dispatch.rs        │
 │   process_resource()             │   list_and_reset()       │
-│   ① generate sv (early)         │     ↓ set_sync_version() │
-│   ② info_span(rv, sv, ...)      │   watch loop             │
+│     info_span(kind, name, ns, rv)│     ↓ set_sync_version() │
+│     process and validate         │   watch loop             │
 │         ↓                        │     ↓ set_sync_version() │
-│ ServerCache.apply_change(sv)     │         ↓                │
-│   use provided sv                │ ConfHandler.full_set()   │
+│ ServerCache.apply_change(...)    │         ↓                │
+│   assign sv under store lock     │ ConfHandler.full_set()   │
 │         ↓                        │   / partial_update()     │
 │ gRPC WatcherEvent                │         ↓                │
 │   {type, sync_version, data}  ──►│ Route mgrs / TlsStore    │
@@ -33,7 +33,12 @@ Controller                         Gateway (Data Plane)
 └──────────────────┘               └──────────────────────────┘
 ```
 
-**sv generated early**: sv is generated at the entry of `process_resource()` via `next_resource_version()`, not inside `apply_change()`. This way the spans across the entire processing flow carry sv, so Controller and Gateway logs can be correlated by the same sv in one step. `apply_change` accepts `sv: Option<u64>`: if provided it is used, otherwise it is generated internally.
+**Allocate at publication.** Each Controller store assigns the version under its write lock.
+The cache logs the assigned `sync_version` in the processing span. Reserving it at
+processor entry would allow a later version to reach the ring first. See
+[write ordering](../01-architecture/01-controller/07-cache-server.md#write-ordering).
+Watch events carry their individual versions. A List assigns the snapshot version
+to all returned objects, so that version alone cannot identify each object's last write.
 
 ## How sv is stored
 
@@ -54,12 +59,12 @@ let sv = resource.get_sync_version(); // From the ResourceMeta trait
 
 ## Control-plane logging rules
 
-`processor.rs`'s `process_resource()` / `process_delete()` use `info_span` + `.instrument()` to wrap the entire processing flow; the span automatically carries `kind/name/ns/rv/sv`.
+`processor.rs`'s `process_resource()` / `process_delete()` use `info_span` + `.instrument()` to wrap the entire processing flow; the resource span carries `kind`, `name`, `ns` and `rv`, and the delete span carries `kind` and `key`. Both enclose the cache publication log when a write occurs.
 
 **Logs inside the span do not need to repeat these fields** — only write the message and any extra fields:
 
 ```rust
-// span automatically provides kind/name/ns/rv/sv
+// The resource span provides kind/name/ns/rv.
 tracing::warn!(error = %error, "Resource validation error");
 
 // No longer needed (already in the span)
@@ -120,7 +125,7 @@ The `sv` of a backend MatchedInfo (in the upstream) is set to 0 — backend reso
 
 1. Secret changes → `SecretRefManager` → requeue EdgionTls
 2. EdgionTls re-runs `parse()`, fetches the latest Secret, fills it into `spec.secret`
-3. The `process_resource()` entry generates sv and passes it to the cache via `apply_change(Some(sv))`
+3. When the processor republishes EdgionTls, the store assigns its new sv
 4. The data plane receives the updated EdgionTls carrying the new sv
 
 The same applies to all dependency relationships:
@@ -144,9 +149,9 @@ The same applies to all dependency relationships:
 # 2. Filter data-plane conf_sync logs by sv
 grep 'sv.*42' gateway.log
 
-# 3. Use rsc identity + sv to locate the Controller processing span.
+# 3. For a Watch event, match the cache publication by resource identity and sync_version.
 # rv exists only in control-plane logs; it is not an access-log field.
-grep 'sv.*42' controller.log
+grep 'sync_version.*42' controller.log
 
 # 4. If the issue is caused by a Secret change (EdgionTls cert update)
 # Find EdgionTls's new sv, then trace back the Secret requeue and EdgionTls reprocess in the controller log

@@ -533,7 +533,7 @@ async fn ai_rule_preserves_a_missing_service_as_an_invalid_share() {
     let plugin_raw_store = Arc::new(LocalRawStore::new());
     plugin_raw_store.upsert("apps/ai".to_string(), Arc::new(plugins.clone()));
     plugin_processor.set_raw_store(plugin_raw_store);
-    plugin_processor.save(plugins, None);
+    plugin_processor.save(plugins);
     runtime.processor_registry.register(plugin_processor);
 
     let rule = ai_rule(
@@ -1006,7 +1006,7 @@ async fn ai_source_diagnostics_use_enabled_processed_entries_without_policy() {
         },
     );
     plugins.metadata.namespace = Some("apps".to_string());
-    processor.save(plugins.clone(), None);
+    processor.save(plugins.clone());
     runtime.processor_registry.register(processor.clone());
     assert_eq!(
         ai_proxy_admission_state(&runtime, "apps", "ai"),
@@ -1016,7 +1016,7 @@ async fn ai_source_diagnostics_use_enabled_processed_entries_without_policy() {
         })
     );
     plugins.spec.request_plugins.as_mut().unwrap()[0].enable = false;
-    processor.save(plugins, None);
+    processor.save(plugins);
     assert_eq!(
         ai_proxy_admission_state(&runtime, "apps", "ai"),
         Some(AiProxyAdmissionState::default())

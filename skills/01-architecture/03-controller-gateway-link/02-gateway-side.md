@@ -152,7 +152,7 @@ The `CacheEventDispatch<T>` trait defines the cache event handling interface:
 
 ```rust
 pub trait CacheEventDispatch<T> {
-    fn apply_change(&self, change: ResourceChange, resource: T, sv: Option<u64>) where T: Send + 'static;
+    fn apply_change(&self, change: ResourceChange, resource: T) where T: Send + 'static;
     fn set_ready(&self);
 }
 ```

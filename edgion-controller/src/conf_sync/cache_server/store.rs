@@ -1,5 +1,6 @@
 use super::types::{EventType, WatcherEvent};
 use super::watch_batch::{JsonWatchBatch, WatchBatchCache};
+use crate::conf_mgr::sync_runtime::resource_version::next_resource_version;
 use edgion_resources::{WATCH_ERR_TOO_OLD_VERSION, WATCH_ERR_VERSION_UNEXPECTED};
 use kube::{Resource, ResourceExt};
 use serde::Serialize;
@@ -15,39 +16,25 @@ pub struct EventStore<T> {
     expire_sync_version: u64,
     watch_batch: WatchBatchCache,
     data: HashMap<String, T>, // Key: namespace/name or name (for cluster-scoped resources)
-    /// Last applied sync_version per resource key, for the staleness guard in `apply_event`.
-    ///
-    /// Deliberately keyed per resource, NOT per kind: `sync_version` above is a kind-wide
-    /// high-water mark, and comparing one resource's event against it discards legitimate
-    /// events for unrelated resources.
-    ///
-    /// Entries are kept after Delete on purpose. Dropping the entry would let a stale
-    /// post-delete Update resurrect the resource, which is the failure this guard exists to
-    /// prevent.
-    ///
-    /// Growth: bounded by the distinct keys seen since **process start**, not since the last
-    /// relink. `clear()` does reset this map, but its only non-test caller is the non-K8s
-    /// config-center reload path (`conf_center/non_kube_common.rs`) -- in Kubernetes mode it
-    /// never runs, and a gateway relink does not clear the server-side store. Steady-state
-    /// clusters reuse resource names, so in practice this tracks live resource count. The
-    /// exposure is generated names: `EndpointSlice` keys are `<svc>-<random>`, so churn from
-    /// ephemeral namespaces accumulates entries (~100 B each) that are never reclaimed.
-    /// Not urgent at realistic churn rates, but it is a real leak, not a self-limiting cache.
-    last_version_by_key: HashMap<String, u64>,
 }
 
 impl<T> EventStore<T> {
-    // init add do not apply any events
-    pub fn init_add(&mut self, sync_version: u64, resource: T)
+    // ServerCache holds the write lock for the entire mutation. Allocate here so no
+    // caller can reserve a version before an unrelated write overtakes it.
+    fn advance_version(&mut self) -> u64 {
+        self.sync_version = next_resource_version();
+        self.watch_batch.clear();
+        self.sync_version
+    }
+
+    /// Publish initial data without appending a Watch event.
+    pub fn init_add(&mut self, resource: T) -> u64
     where
         T: Resource,
     {
         let key = Self::resource_key(&resource);
         self.data.insert(key, resource);
-        if sync_version > self.sync_version {
-            self.sync_version = sync_version;
-            self.watch_batch.clear();
-        }
+        self.advance_version()
     }
 
     /// Clear all data and reset to initial state
@@ -63,57 +50,14 @@ impl<T> EventStore<T> {
         self.expire_sync_version = 0;
         self.watch_batch.clear();
         self.data.clear();
-        self.last_version_by_key.clear();
     }
 
-    pub fn apply_event(&mut self, event_type: EventType, resource: T, sync_version: u64)
+    pub fn apply_event(&mut self, event_type: EventType, resource: T) -> u64
     where
         T: Clone + Resource,
     {
         let key = Self::resource_key(&resource);
 
-        // Staleness guard, scoped PER KEY. Only a newer event for the SAME resource may
-        // suppress this one. Scoping it per kind -- comparing against `self.sync_version`,
-        // a kind-wide high-water mark -- discards legitimate events for unrelated resources:
-        // a Gateway delete was thrown away because a different Gateway's delete had already
-        // landed with a higher number, leaving the object in the data plane's cache forever.
-        if let Some(&last) = self.last_version_by_key.get(&key) {
-            if sync_version < last {
-                tracing::warn!(
-                    kind = std::any::type_name::<T>(),
-                    event_type = ?event_type,
-                    resource_name = %resource.name_any(),
-                    resource_namespace = ?resource.namespace(),
-                    incoming_sync_version = sync_version,
-                    last_sync_version_for_key = last,
-                    "Stale event dropped: a newer event for this key was already applied"
-                );
-                return;
-            }
-        }
-
-        // Queue-monotonicity check. Versions are drawn under this store's write lock
-        // (ServerCache::push_event), so apply order == allocation order and this is
-        // unreachable. A hit means a caller passed an explicit `sv` allocated outside the
-        // lock, and the circular queue's ordering invariant is now broken --
-        // the backward scan stops at the first event whose
-        // version is <= from_version, so a watcher would silently miss events.
-        //
-        // Warn; do NOT drop. The store cannot repair ordering its caller broke, but it must
-        // not destroy data over it: silently dropping a legitimate event is the bug this
-        // guard was rescoped to fix. An ordering violation deserves a scream, not a discard.
-        if sync_version < self.sync_version {
-            tracing::warn!(
-                kind = std::any::type_name::<T>(),
-                event_type = ?event_type,
-                resource_name = %resource.name_any(),
-                incoming_sync_version = sync_version,
-                current_sync_version = self.sync_version,
-                "Out-of-order event admitted: queue monotonicity violated, watch resumption may truncate"
-            );
-        }
-
-        self.last_version_by_key.insert(key.clone(), sync_version);
         match event_type {
             EventType::Add | EventType::Update => {
                 // Use namespace/name as key to ensure uniqueness
@@ -126,17 +70,13 @@ impl<T> EventStore<T> {
             }
         }
 
-        if sync_version > self.sync_version {
-            self.sync_version = sync_version;
-        }
-
-        let event = WatcherEvent {
+        let sync_version = self.advance_version();
+        self.mut_update(WatcherEvent {
             event_type,
             sync_version,
             data: resource,
-        };
-
-        self.mut_update(event);
+        });
+        sync_version
     }
 
     /// Generate a unique key for a resource based on namespace and name
@@ -222,14 +162,11 @@ impl<T: Clone> EventStore<T> {
             expire_sync_version: 0,
             watch_batch: WatchBatchCache::default(),
             data: HashMap::new(),
-            last_version_by_key: HashMap::new(),
         }
     }
 
     /// Add new event to circular queue
-    pub fn mut_update(&mut self, event: WatcherEvent<T>) {
-        // An explicit version can change the ring without advancing its high-water mark.
-        self.watch_batch.clear();
+    fn mut_update(&mut self, event: WatcherEvent<T>) {
         let index = self.end_index % self.capacity;
 
         if self.end_index - self.start_index >= self.capacity {

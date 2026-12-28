@@ -90,7 +90,7 @@ async fn policy_ancestor_diagnostics_follow_sections_and_winners() {
         runtime.clone(),
     ));
     runtime.processor_registry.register(services.clone());
-    services.save(serde_json::from_value(json!({"metadata":{"namespace":"child","name":"backend"},"spec":{"ports":[{"port":443,"name":"https"},{"port":80,"name":"http"}]}})).unwrap(),None);
+    services.save(serde_json::from_value(json!({"metadata":{"namespace":"child","name":"backend"},"spec":{"ports":[{"port":443,"name":"https"},{"port":80,"name":"http"}]}})).unwrap());
     let publish = |name: &str, section: Option<&str>, allowed: bool, valid: bool| {
         let policy:BackendTLSPolicy=serde_json::from_value(json!({"metadata":{"namespace":"child","name":name},"spec":{
             "targetRefs":[{"group":"","kind":"Service","name":"backend","sectionName":section}],
@@ -99,7 +99,7 @@ async fn policy_ancestor_diagnostics_follow_sections_and_winners() {
             "preparedAncestorAdmission":{"mode":"scoped","gateways":if allowed {vec!["root/gateway"]} else {vec![]}}
         }})).unwrap();
         raw.upsert(format!("child/{name}"), Arc::new(policy.clone()));
-        policies.save(policy, None);
+        policies.save(policy);
     };
     let ctx = HandlerContext::new(None, None, TriggerChain::default(), 5, 32, runtime);
     let direct:HTTPRoute=serde_json::from_value(json!({"metadata":{"namespace":"root","name":"route"},"spec":{"rules":[{"backendRefs":[{"namespace":"child","name":"backend","port":443},{"namespace":"child","name":"backend","port":80},{"namespace":"child","name":"unrelated","port":443}]}]}})).unwrap();
@@ -233,8 +233,8 @@ async fn policy_ancestor_annotation_scans_once_per_kind_independent_of_parent_an
         }
         // Publication is observed by a fresh invocation, without a persistent inventory.
         use crate::conf_mgr::sync_runtime::resource_processor::RawStore;
-        tls.save(tls_raw.inner.get("apps/policy-0").unwrap().as_ref().clone(), None);
-        traffic.save(traffic_raw.inner.get("apps/policy-0").unwrap().as_ref().clone(), None);
+        tls.save(tls_raw.inner.get("apps/policy-0").unwrap().as_ref().clone());
+        traffic.save(traffic_raw.inner.get("apps/policy-0").unwrap().as_ref().clone());
         let route: HTTPRoute = serde_json::from_value(json!({"metadata":{"namespace":"apps","name":"route"},"spec":{"rules":[{"backendRefs":[{"name":"backend","port":443},{"name":"backend-second","port":80}]}]}})).unwrap();
         let prepared = prepare_diagnostics(HttpRouteBackendRefs::from_route(&route).unwrap().effective(), &ctx);
         assert!(prepared.decisions.values().all(|decision| !decision.pending));
@@ -289,7 +289,7 @@ async fn policy_ancestor_inventory_retains_indexed_absence_and_moved_uid_generat
             &ctx,
         )
     };
-    processor.save(old.clone(), None);
+    processor.save(old.clone());
     let buckets = inventory();
     assert_eq!(buckets[&old_key].prepared.len(), 1);
     assert!(!buckets[&old_key].pending);
@@ -299,11 +299,11 @@ async fn policy_ancestor_inventory_retains_indexed_absence_and_moved_uid_generat
         moved.metadata.uid = Some(uid.into());
         moved.metadata.generation = Some(generation);
         raw.upsert("apps/policy".into(), Arc::new(moved.clone()));
-        processor.save(old.clone(), None);
+        processor.save(old.clone());
         let buckets = inventory();
         assert!(buckets[&old_key].pending && buckets[&new_key].pending);
         assert!(buckets[&old_key].prepared.is_empty() && buckets[&new_key].prepared.is_empty());
-        processor.save(moved, None);
+        processor.save(moved);
         let buckets = inventory();
         assert!(buckets[&old_key].pending);
         assert!(!buckets[&new_key].pending);

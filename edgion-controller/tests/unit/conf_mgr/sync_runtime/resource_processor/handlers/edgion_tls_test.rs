@@ -120,7 +120,7 @@ async fn edgion_tls_only_stamps_authorized_namespace_selectors() {
     ] {
         let policy = serde_json::from_value(policy).unwrap();
         gateway.spec.listeners.as_mut().unwrap()[0].allowed_routes = policy;
-        processor.save(gateway.clone(), None);
+        processor.save(gateway.clone());
         let grants = resolve(namespace);
         assert_eq!(grants.len(), usize::from(allowed));
         assert_eq!(grants.first().and_then(|grant| grant.policy_digest).is_some(), scoped);
@@ -187,7 +187,7 @@ fn make_ctx_with_edge(gateway: Gateway) -> HandlerContext {
     processor.set_raw_store(store.clone());
     ctx.runtime().processor_registry.register(processor.clone());
     store.upsert("infra/edge".into(), Arc::new(gateway.clone()));
-    processor.save(gateway, None);
+    processor.save(gateway);
     ctx
 }
 

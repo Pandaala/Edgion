@@ -186,7 +186,6 @@ async fn multi_rule_update_withdraws_old_route_without_dependency_residue() {
                     "spec": {"gatewayClassName": "test", "listeners": [{"name":"tcp","protocol":"TCP","port":8080}]}
                 }))
                 .unwrap(),
-                None,
             );
         }
         let mut route = invalid.clone();

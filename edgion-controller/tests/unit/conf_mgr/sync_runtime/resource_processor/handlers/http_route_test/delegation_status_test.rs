@@ -50,7 +50,7 @@ impl Harness {
         };
         self.handler.update_status(&mut parsed, &self.ctx, &[]);
         self.handler.on_change(&parsed, &self.ctx).await;
-        self.routes.save(parsed.clone(), None);
+        self.routes.save(parsed.clone());
         parsed
     }
 
@@ -62,7 +62,7 @@ impl Harness {
     async fn delete(&self, key: &str) {
         let cached = self.routes.get(key).unwrap_or_else(|| panic!("{key} is cached"));
         self.handler.on_delete(&cached, &self.ctx).await;
-        self.routes.remove(key, None);
+        self.routes.remove(key);
     }
 
     /// Collect every requeued HTTPRoute key until the queue stays quiet.

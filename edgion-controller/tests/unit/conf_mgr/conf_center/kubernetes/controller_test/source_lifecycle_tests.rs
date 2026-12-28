@@ -142,7 +142,7 @@ async fn namespace_refresh_observes_gateway_ready_after_snapshot() {
         runtime.clone(),
     ));
     runtime.processor_registry.register(processor.clone());
-    processor.save(selector_gateway(), None);
+    processor.save(selector_gateway());
     processor.on_init_done();
     let (_shutdown, signal) = ShutdownController::new();
     let (initial, _) = watch::channel(false);
@@ -250,7 +250,7 @@ async fn namespace_relist_and_incremental_changes_defer_refresh_until_gateway_bo
     eventually(|| runtime.namespace_store.get("a").is_none() && runtime.namespace_store.get("b").is_some()).await;
     assert!(processor.workqueue().dequeue().now_or_never().is_none());
     // Publish Gateway only after the Namespace changes: an early enumeration would miss it.
-    processor.save(gateway.clone(), None);
+    processor.save(gateway.clone());
     processor.on_init_done();
     gateway_tx.send_replace(true);
     let item = tokio::time::timeout(Duration::from_secs(5), processor.workqueue().dequeue())

@@ -84,7 +84,7 @@ async fn event_add_stores_resource_and_updates_version() {
     let cache = ServerCache::<TestResource>::new(10);
     let resource = make_resource("foo", 1);
 
-    cache.apply_change(ResourceChange::EventAdd, resource.clone(), None);
+    cache.apply_change(ResourceChange::EventAdd, resource.clone());
 
     let snapshot = cache.list_owned();
     assert_eq!(snapshot.data.len(), 1);
@@ -101,8 +101,8 @@ async fn event_update_replaces_existing_resource() {
 
     CacheEventDispatch::set_ready(&cache);
 
-    cache.apply_change(ResourceChange::EventAdd, original.clone(), None);
-    cache.apply_change(ResourceChange::EventUpdate, updated.clone(), None);
+    cache.apply_change(ResourceChange::EventAdd, original.clone());
+    cache.apply_change(ResourceChange::EventUpdate, updated.clone());
 
     let snapshot = cache.list_owned();
     assert_eq!(snapshot.data.len(), 1);
@@ -119,8 +119,8 @@ async fn event_delete_removes_resource() {
 
     CacheEventDispatch::set_ready(&cache);
 
-    cache.apply_change(ResourceChange::EventAdd, resource.clone(), None);
-    cache.apply_change(ResourceChange::EventDelete, resource_delete.clone(), None);
+    cache.apply_change(ResourceChange::EventAdd, resource.clone());
+    cache.apply_change(ResourceChange::EventDelete, resource_delete.clone());
 
     let snapshot = cache.list_owned();
     assert!(snapshot.data.is_empty());
@@ -139,7 +139,7 @@ async fn rapid_updates_preserve_latest_state() {
     let n: u64 = 50;
     for i in 1..=n {
         let r = make_resource(&format!("state-{}", i), i);
-        cache.apply_change(ResourceChange::EventUpdate, r, None);
+        cache.apply_change(ResourceChange::EventUpdate, r);
     }
 
     // Final snapshot must reflect the last update
@@ -162,17 +162,8 @@ async fn rapid_updates_preserve_latest_state() {
 /// number and silently discarded a legitimate event -- a deleted Gateway stayed in the
 /// data plane's cache forever.
 ///
-/// **Concurrency is the discriminator, not `None` vs `Some`.** A sequential test cannot
-/// detect this bug in either direction: the old code drew the version a few instructions
-/// before applying it, on the same thread, so sequential calls came out monotonic under
-/// the old code too. (Verified: an earlier sequential version of this test passed against
-/// the buggy commit.) The bug needs a real overlap -- thread A draws, thread B draws AND
-/// applies, thread A applies -- which only threads can produce. The old suite missed this
-/// bug for exactly the same reason.
-///
-/// Against the buggy code this fails with high probability (the window between drawing
-/// and applying spans a `tracing::info!`); against the fix it cannot fail, because the
-/// version is drawn under the same lock that applies it.
+/// A sequential test cannot expose the interval between version allocation and the
+/// write. Race both independent keys and competing updates to the same key.
 #[test]
 fn concurrent_apply_change_never_drops_events_and_stays_monotonic() {
     use std::sync::{Arc, Barrier};
@@ -181,6 +172,7 @@ fn concurrent_apply_change_never_drops_events_and_stays_monotonic() {
     const ROUNDS: usize = 16;
 
     for round in 0..ROUNDS {
+        let shared_key = round % 2 == 0;
         let cache = Arc::new(ServerCache::<TestResource>::new(200));
         let barrier = Arc::new(Barrier::new(THREADS));
 
@@ -189,11 +181,12 @@ fn concurrent_apply_change_never_drops_events_and_stays_monotonic() {
                 let cache = Arc::clone(&cache);
                 let barrier = Arc::clone(&barrier);
                 std::thread::spawn(move || {
-                    // Maximise the overlap: every thread is released at once.
+                    let mut resource = make_resource(&format!("r{i}"), 1);
+                    if !shared_key {
+                        resource.metadata.name = Some(resource.name.clone());
+                    }
                     barrier.wait();
-                    // Distinct key per thread -- these are unrelated resources, so no
-                    // event may suppress any other. That is the whole point.
-                    cache.apply_change(ResourceChange::EventAdd, make_resource(&format!("r{i}"), 1), None);
+                    cache.apply_change(ResourceChange::EventAdd, resource);
                 })
             })
             .collect();
@@ -202,16 +195,19 @@ fn concurrent_apply_change_never_drops_events_and_stays_monotonic() {
             h.join().expect("worker thread panicked");
         }
 
-        let (_, events_opt) = cache
+        assert_eq!(cache.len(), if shared_key { 1 } else { THREADS });
+        let (head, events_opt) = cache
             .store
             .read()
             .get_events_from_sync_version(0)
             .expect("watch from 0 must succeed");
-        let versions: Vec<u64> = events_opt
-            .expect("expected events")
-            .iter()
-            .map(|e| e.sync_version)
-            .collect();
+        let events = events_opt.expect("expected events");
+        let last = events.last().unwrap();
+        assert_eq!(head, last.sync_version);
+        if shared_key {
+            assert_eq!(cache.list_owned().data.as_slice(), std::slice::from_ref(&last.data));
+        }
+        let versions: Vec<u64> = events.iter().map(|e| e.sync_version).collect();
 
         assert_eq!(
             versions.len(),
@@ -231,12 +227,13 @@ async fn current_version_tracks_store_version() {
     let cache = ServerCache::<TestResource>::new(10);
     assert_eq!(WatchObj::current_version(&cache), 0);
 
-    cache.apply_change(ResourceChange::EventAdd, make_resource("foo", 1), Some(42));
-    assert_eq!(WatchObj::current_version(&cache), 42);
+    cache.apply_change(ResourceChange::EventAdd, make_resource("foo", 1));
+    let assigned = cache.current_version();
+    assert!(assigned > 0);
 
     // Contract: same store list_json serializes.
     let (_json, v) = cache.list_json().unwrap();
-    assert_eq!(v, 42);
+    assert_eq!(v, assigned);
 }
 
 #[tokio::test]
@@ -250,7 +247,7 @@ async fn scan_wait_boundary_retains_one_broadcast_for_all_unpolled_watchers() {
 
     // Publish exactly once after the empty scan and before either future is polled.
     let resource = make_resource("single-update", 1);
-    cache.apply_change(ResourceChange::EventAdd, resource.clone(), Some(1));
+    cache.apply_change(ResourceChange::EventAdd, resource.clone());
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         tokio::join!(first, second);
     })
@@ -259,12 +256,13 @@ async fn scan_wait_boundary_retains_one_broadcast_for_all_unpolled_watchers() {
 
     let (_next_notification, result) = ServerCache::prepare_watch_scan(&cache.store, &cache.notify, 0);
     let (version, batch) = result.unwrap();
-    assert_eq!(version, 1);
+    assert!(version > 0);
+    assert_eq!(version, cache.current_version());
     let bytes = batch.unwrap().resolve().await.unwrap().unwrap();
     let events: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         events,
-        serde_json::json!([{"type": "add", "sync_version": 1, "data": resource}])
+        serde_json::json!([{"type": "add", "sync_version": version, "data": resource}])
     );
 }
 
@@ -284,7 +282,7 @@ async fn zero_cursor_overflow_reports_error_and_relist_recovers_all_resources() 
         })
         .collect();
     for resource in &resources {
-        cache.apply_change(ResourceChange::EventAdd, resource.clone(), Some(resource.version));
+        cache.apply_change(ResourceChange::EventAdd, resource.clone());
     }
     let mut receiver = cache.watch_json("overflow".into(), "overflow".into(), initial.sync_version);
     let response = tokio::time::timeout(std::time::Duration::from_secs(1), receiver.recv())
@@ -302,13 +300,14 @@ async fn zero_cursor_overflow_reports_error_and_relist_recovers_all_resources() 
         .is_none());
 
     let relist = cache.list_owned();
-    assert_eq!(relist.sync_version, 11);
+    assert!(relist.sync_version > initial.sync_version);
+    assert_eq!(relist.sync_version, cache.current_version());
     assert_eq!(relist.data.len(), resources.len());
     for resource in resources {
         assert!(relist.data.contains(&resource));
     }
     let (_notification, scan) = ServerCache::prepare_watch_scan(&cache.store, &cache.notify, relist.sync_version);
-    assert!(matches!(scan, Ok((11, None))));
+    assert!(matches!(scan, Ok((head, None)) if head == relist.sync_version));
 }
 
 #[tokio::test]
@@ -323,7 +322,7 @@ async fn waiting_zero_cursor_detects_overflow_after_notification() {
     for version in 1..=11 {
         let mut resource = make_resource(&format!("resource-{version}"), version);
         resource.metadata.name = Some(resource.name.clone());
-        cache.apply_change(ResourceChange::EventAdd, resource, Some(version));
+        cache.apply_change(ResourceChange::EventAdd, resource);
     }
     tokio::time::timeout(std::time::Duration::from_secs(1), notification)
         .await
@@ -341,7 +340,7 @@ async fn spawned_watchers_deliver_one_event_and_release_closed_receivers() {
     let mut first = cache.watch_json("first".into(), "first".into(), 0);
     let mut second = cache.watch_json("second".into(), "second".into(), 0);
     let resource = make_resource("broadcast", 1);
-    cache.apply_change(ResourceChange::EventAdd, resource.clone(), Some(1));
+    cache.apply_change(ResourceChange::EventAdd, resource.clone());
     let (first_update, second_update) = tokio::time::timeout(std::time::Duration::from_secs(1), async {
         tokio::join!(first.recv(), second.recv())
     })
@@ -350,7 +349,12 @@ async fn spawned_watchers_deliver_one_event_and_release_closed_receivers() {
     let first_update = first_update.unwrap();
     let second_update = second_update.unwrap();
     assert!(first_update.err.is_none() && second_update.err.is_none());
-    assert_eq!((first_update.sync_version, second_update.sync_version), (1, 1));
+    let version = cache.current_version();
+    assert!(version > 0);
+    assert_eq!(
+        (first_update.sync_version, second_update.sync_version),
+        (version, version)
+    );
     assert_eq!(first_update.data, second_update.data);
     assert_eq!(
         first_update.data.as_ptr(),
@@ -360,7 +364,7 @@ async fn spawned_watchers_deliver_one_event_and_release_closed_receivers() {
     let events: serde_json::Value = serde_json::from_slice(&first_update.data).unwrap();
     assert_eq!(
         events,
-        serde_json::json!([{"type": "add", "sync_version": 1, "data": resource}])
+        serde_json::json!([{"type": "add", "sync_version": version, "data": resource}])
     );
     // No further event or generation change is needed to release either task.
     drop(first);
@@ -383,23 +387,23 @@ async fn a_full_watch_queue_does_not_block_another_subscriber() {
     let mut slow = cache.watch_json("slow".into(), "slow".into(), 0);
     let mut fast = cache.watch_json("fast".into(), "fast".into(), 0);
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        cache.apply_change(ResourceChange::EventAdd, make_resource("first", 1), Some(1));
+        cache.apply_change(ResourceChange::EventAdd, make_resource("first", 1));
         // Wait until the slow stream's only queue slot is occupied.
         while slow.is_empty() {
             tokio::task::yield_now().await;
         }
-        assert_eq!(fast.recv().await.unwrap().sync_version, 1);
+        let first = cache.current_version();
+        assert_eq!(fast.recv().await.unwrap().sync_version, first);
+        let mut previous = first;
         for version in 2..=4 {
-            cache.apply_change(
-                ResourceChange::EventUpdate,
-                make_resource("next", version),
-                Some(version),
-            );
+            cache.apply_change(ResourceChange::EventUpdate, make_resource("next", version));
             let update = fast.recv().await.unwrap();
             assert!(update.err.is_none());
-            assert_eq!(update.sync_version, version);
+            assert!(update.sync_version > previous);
+            assert_eq!(update.sync_version, cache.current_version());
+            previous = update.sync_version;
         }
-        assert_eq!(slow.recv().await.unwrap().sync_version, 1);
+        assert_eq!(slow.recv().await.unwrap().sync_version, first);
     })
     .await
     .expect("backpressure on a subscriber must leave other subscribers independent");

@@ -354,7 +354,7 @@ fn runtime_with_link_sys(owners: impl IntoIterator<Item = LinkSys>) -> Arc<Contr
         LinkSys,
     >::new("LinkSys", 16, Arc::new(LinkSysPassthrough), runtime.clone()));
     for owner in owners {
-        processor.save(owner, None);
+        processor.save(owner);
     }
     runtime.processor_registry.register(processor);
     runtime
