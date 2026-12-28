@@ -28,6 +28,7 @@ before applying a decision to current code.
 ## Regression guards
 
 - [Unit-test layout scanning preserves source offsets](regression-guards/unit-test-layout-source-offsets.md)
+- [Verify unit-test reachability from the crate root](regression-guards/unit-test-module-reachability.md)
 - [Outbound test clients run without prior Gateway or test setup](regression-guards/outbound-test-client-provider-isolation.md)
 
 - [Manual dynamic phase dispatch](regression-guards/manual-dynamic-phase-dispatch.md)
