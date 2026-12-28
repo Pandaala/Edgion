@@ -1048,10 +1048,11 @@ pub(super) fn is_streaming_raw_member(generation: &CompiledGeneration, member_in
     })
 }
 
-/// Actions a streaming raw-body member may carry. The request-prefix path
-/// additionally accepts `Msg` (see `prefix_actions_supported`). The asymmetry
-/// is preserved as found; whether streaming members should also accept `Msg`
-/// is tracked in `tasks/todo/waf-streaming-raw-member-msg-action.md`.
+/// Raw streaming keeps only a boolean match, so it cannot validate the expanded
+/// length of a `Msg` that reads `MATCHED_VAR` or `MATCHED_VAR_NAME`. This check
+/// sees only the action kind and conservatively excludes even literal messages.
+/// Prefix validation rejects all macros before `prefix_actions_supported`
+/// admits `Msg`.
 fn is_streaming_safe_action(kind: ActionKind) -> bool {
     matches!(
         kind,

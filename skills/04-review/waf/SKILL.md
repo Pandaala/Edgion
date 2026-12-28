@@ -43,6 +43,7 @@ Check the current compiler, transaction, and detector code before applying a pas
 
 ## Intentional design
 
+- [Message actions in raw streaming and prefix inspection](intentional-design/raw-stream-message-eligibility.md)
 - [Phrase matcher search scope](intentional-design/phrase-matcher-search-scope.md)
 - [Controller compilation on reconcile and Gateway generation sharing](intentional-design/compiled-generation-sharing-scope.md)
 - [Rule-ID exclusions in route-specific WAF policies](intentional-design/rule-id-exclusion-scope.md)
@@ -75,9 +76,8 @@ decide without capture tracking,
 `9ddd70ff9` (direct TX walk for TX selectors,
 [TX selection guard](regression-guards/tx-selection-direct-walk.md)).
 
-Open WAF work lives in `tasks/improve-issues/waf*.md` (including the
-`waf5-*.md` findings of the 2026-11 audit) and
-`tasks/todo/waf-streaming-raw-member-msg-action.md`.
+The [2026-11 audit](review-evidence/known-bypass-class-audit-2026-11.md)
+records the original `waf5-*` findings and subsequent review evidence.
 The following were deliberately dropped, not completed: representative Gateway
 performance measurement, Kubernetes admission/reload validation (including the
 audited language-selection profiles), and x86-64 hardware verification. Do not
