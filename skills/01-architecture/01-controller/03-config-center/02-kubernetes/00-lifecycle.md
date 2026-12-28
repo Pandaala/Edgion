@@ -125,7 +125,7 @@ LeaderElection
 │   ├── lease_duration_secs: 15
 │   ├── renew_deadline_secs: 10
 │   └── retry_period_secs: 2
-└── is_leader: Arc<AtomicBool>
+└── is_leader: Arc<watch::Sender<bool>>
 ```
 
 ### Election Loop
@@ -139,8 +139,8 @@ run():                                    # tokio::spawn background task
     │   ├── check holder_identity and expiration
     │   └── replace the Lease with its observed resourceVersion (OCC)
     └── match result:
-        ├── Ok(true)  → record a successful acquire/renew and converge the Pod label
-        ├── Ok(false) → clean step-down (another holder or an OCC race)
+        ├── Ok(Some(fence)) → record a successful acquire/renew and converge the Pod label
+        ├── Ok(None) → clean step-down (another holder or an OCC race)
         ├── Err(404)  → step down immediately, recreate the Lease, retry
         └── other Err → retain leadership inside renew_deadline; step down after it expires
 ```
@@ -148,13 +148,17 @@ run():                                    # tokio::spawn background task
 Lease updates use `GET` followed by `replace` with the observed `resourceVersion`, so concurrent contenders
 are resolved through Kubernetes optimistic concurrency control rather than Server-Side Apply.
 
-On graceful shutdown, a leader best-effort releases the lease (`release_lease`: clears `holder_identity`
-and `renew_time` under the same OCC, bounded by 3 s) so a successor acquires on its next tick (~2 s)
-instead of waiting out the ~17 s lease expiry; on any failure the release falls back to natural expiry.
-See `skills/04-review/concurrency/regression-guards/leader-lease-release-on-shutdown.md` for the decision record.
+Each election loop tracks the last competing Lease UID and spec with a local Tokio `Instant`.
+On first observation, recreation or a changed spec, a follower starts a full observation window.
+It can compete once the same record has persisted for at least the advertised duration (default
+15 s if absent). A changed `renewTime` signals a renewal even if the timestamp moves backwards.
+Metadata-only changes preserve the window. Self-renewal bypasses this wait. The
+[active leader deadline](01-ha-mode.md#active-leader-renewal-deadline) remains independent.
 
-**Memory ordering note**: writes to `is_leader` use `Ordering::Release`, reads use `Ordering::Acquire`,
-guaranteeing cross-thread happens-before semantics so that the status-write guard remains correct on weakly-ordered architectures (e.g. ARM/M1).
+On graceful shutdown, a leader best-effort releases the lease (`release_lease` clears `holder_identity`
+and `renew_time` under the same OCC, bounded by 3 s). A vacant holder lets a successor compete on
+its next tick. Failed release falls back to natural expiry.
+See the [shutdown regression guard](../../../../04-review/concurrency/regression-guards/leader-lease-release-on-shutdown.md).
 
 ### Pod Leader Label
 
@@ -172,21 +176,9 @@ subsequent election tick retries the patch until it converges.
 
 ### LeaderHandle
 
-A lightweight cloneable handle that internally holds an `Arc<AtomicBool>`:
-
-```rust
-pub struct LeaderHandle {
-    is_leader: Arc<AtomicBool>,
-}
-
-impl LeaderHandle {
-    pub fn is_leader(&self) -> bool;                          // Acquire load
-    pub async fn wait_until_leader(&self);                    // block waiting
-    pub async fn wait_until_leader_with_shutdown(&self, ...) -> bool;
-}
-```
-
-Passed to `ResourceController` for the leader guard in `persist_k8s_status()`.
+The cloneable handle reads the shared `watch::Sender<bool>` through `is_leader()`.
+`wait_until_leader_with_shutdown()` polls that state while awaiting leadership
+or shutdown. `ResourceController` checks the handle before writing status.
 
 ## Event-Driven Main Flow
 
@@ -234,19 +226,19 @@ Preflight logic (`version_detection.rs`):
 
 ### Watcher Tasks
 
-`start_event_watchers()` spawns four background tokio tasks:
+The two HA modes run these watcher tasks:
 
 | Task | Responsibility | Events emitted |
 |------|----------------|----------------|
 | **Controller** | Run `KubernetesController.run()` (spawn all ResourceControllers) | `ControllerExit(reason)` |
 | **Caches** | Wait for all phased processors to register + all sync-to-Gateway kinds to be ready | `CachesReady` (no inner deadline; the loop deadline cancels it) |
-| **Leader** | Monitor leadership state changes (poll the `AtomicBool` every 100ms) | `LeadershipLost` / `LeadershipAcquired` |
+| **Leader** | Poll `LeaderHandle::is_leader()` every 200 ms in leader-only mode or 100 ms in all-serve mode | `LeadershipLost` in both modes and `LeadershipAcquired` in all-serve mode |
 
 **Leader watcher initial-state broadcast** (all-serve mode):
 At startup, the leader watcher checks the current state immediately; if it is already leader it emits a `LeadershipAcquired` immediately rather than waiting for the next 100ms tick.
 This ensures that, after a replica restart (when it was already leader), it can resume leader services right away.
 
-The `WatcherSet` struct holds all four tasks in a `JoinSet`, the iteration's
+The `WatcherSet` struct holds these tasks in a `JoinSet`, the iteration's
 resource-epoch `CancellationToken`, and a `TaskTracker` for resource descendants.
 Cleanup first withdraws ConfigSyncServer, then cooperatively cancels and joins
 top-level tasks. A timeout aborts and joins the remaining wrappers. Only after

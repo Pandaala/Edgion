@@ -6,10 +6,10 @@
 use anyhow::{Context, Result};
 use edgion_resources::constants::annotations::edgion::LEADER_LABEL_WRITE_ID_ANNOTATION;
 pub(crate) use edgion_resources::constants::annotations::edgion::LEADER_TERM_ANNOTATION;
-use k8s_openapi::api::coordination::v1::Lease;
+use k8s_openapi::api::coordination::v1::{Lease, LeaseSpec};
 use k8s_openapi::api::core::v1::Pod;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::MicroTime;
-use k8s_openapi::jiff::{SignedDuration, Timestamp};
+use k8s_openapi::jiff::Timestamp;
 use kube::api::{Api, Patch, PatchParams, PostParams};
 use kube::Client;
 use parking_lot::RwLock;
@@ -72,7 +72,7 @@ pub struct LeaderElectionConfig {
     pub pod_namespace: String,
     /// Identity of this instance (usually pod name)
     pub identity: String,
-    /// Lease duration in seconds (server-side validity of the Lease).
+    /// Seconds a candidate must observe an unchanged competing Lease before takeover.
     pub lease_duration_secs: i32,
     /// Window (since last successful renew) within which transient errors
     /// do not cause leadership loss. Must satisfy
@@ -158,7 +158,7 @@ impl LeaderElectionConfig {
         if self.renew_deadline_secs >= lease_duration {
             anyhow::bail!(
                 "leader election misconfig: renew_deadline_secs ({}) must be < lease_duration_secs ({}); \
-                 otherwise the leader can renew after the lease has already expired on the apiserver, \
+                 otherwise the leader can renew after another candidate may take over, \
                  risking split-brain",
                 self.renew_deadline_secs,
                 lease_duration
@@ -174,6 +174,31 @@ impl LeaderElectionConfig {
         }
         Ok(())
     }
+}
+
+/// One competing election record, local to a single election loop.
+struct ObservedLease {
+    uid: Option<String>,
+    record: LeaseSpec,
+    observed_at: Instant,
+}
+
+/// The holder's renewTime is a change signal only. Metadata edits advance
+/// resourceVersion for CAS but do not renew the lease. Recreation changes UID.
+fn lease_expired(observed: &mut Option<ObservedLease>, uid: Option<&str>, record: &LeaseSpec, now: Instant) -> bool {
+    let Some(previous) = observed
+        .as_ref()
+        .filter(|old| old.uid.as_deref() == uid && old.record == *record)
+    else {
+        *observed = Some(ObservedLease {
+            uid: uid.map(str::to_owned),
+            record: record.clone(),
+            observed_at: now,
+        });
+        return false;
+    };
+    let seconds = record.lease_duration_seconds.unwrap_or(DEFAULT_LEASE_DURATION_SECS);
+    now.saturating_duration_since(previous.observed_at) >= Duration::from_secs(seconds.max(0) as u64)
 }
 
 /// Leader election state
@@ -259,6 +284,7 @@ impl LeaderElection {
         let renew_window = Duration::from_secs(self.config.renew_deadline_secs);
         let retry_period = Duration::from_secs(self.config.retry_period_secs);
         let mut deadline = None;
+        let mut observed = None;
         let mut next_attempt = Instant::now() + retry_period;
         let mut label_synced = true;
 
@@ -266,7 +292,7 @@ impl LeaderElection {
             // Labels consume this same interval, never an extra retry period.
             let attempt = async {
                 tokio::time::sleep_until(next_attempt).await;
-                self.try_acquire_or_renew(&lease_api).await
+                self.try_acquire_or_renew(&lease_api, &mut observed).await
             };
             match election_wait(attempt, deadline, &mut shutdown_signal).await {
                 ElectionWait::Shutdown => break,
@@ -280,6 +306,7 @@ impl LeaderElection {
                     );
                 }
                 ElectionWait::Completed(Ok(Some(fence))) => {
+                    observed = None;
                     deadline = Some(Instant::now() + renew_window);
                     *self.current_fence.write() = Some(fence);
                     // Renewing as leader preserves the watch version. Publishing a
@@ -300,6 +327,7 @@ impl LeaderElection {
                         .downcast_ref::<kube::Error>()
                         .is_some_and(|error| matches!(error, kube::Error::Api(response) if response.code == 404));
                     if missing {
+                        observed = None;
                         label_synced &= !self.withdraw_leadership();
                         deadline = None;
                         tracing::warn!(
@@ -541,35 +569,32 @@ impl LeaderElection {
     /// Uses optimistic concurrency control: the `replace()` call carries the
     /// `resourceVersion` from the prior `get()`, so if another replica writes
     /// the Lease in between, the API server returns 409 Conflict and we
-    /// return `Ok(None)` (lost the race). This prevents split-brain at the
-    /// lease-expiry edge where two replicas could otherwise both observe
-    /// `is_expired=true` and both succeed in writing.
-    async fn try_acquire_or_renew(&self, api: &Api<Lease>) -> Result<Option<LeaderFence>> {
+    /// return `Ok(None)` (lost the race). Two contenders observing the same
+    /// expired record cannot both replace that version successfully.
+    async fn try_acquire_or_renew(
+        &self,
+        api: &Api<Lease>,
+        observed: &mut Option<ObservedLease>,
+    ) -> Result<Option<LeaderFence>> {
         let lease = api.get(&self.config.lease_name).await?;
         let spec = lease.spec.as_ref();
 
         let current_holder = spec.and_then(|s| s.holder_identity.as_deref()).unwrap_or("");
         let is_current_holder = current_holder == self.config.identity;
 
-        // Check if lease is expired
-        let is_expired = if let Some(renew_time) = spec.and_then(|s| s.renew_time.as_ref()) {
-            let lease_duration = spec
-                .and_then(|s| s.lease_duration_seconds)
-                .unwrap_or(DEFAULT_LEASE_DURATION_SECS) as i64;
-            lease_expired(renew_time.0, lease_duration, Timestamp::now())
+        if let Some(record) = spec.filter(|_| !is_current_holder && !current_holder.is_empty()) {
+            if !lease_expired(observed, lease.metadata.uid.as_deref(), record, Instant::now()) {
+                tracing::trace!(
+                    component = "leader_election",
+                    current_holder = %current_holder,
+                    identity = %self.config.identity,
+                    "Lease held by another instance"
+                );
+                return Ok(None);
+            }
         } else {
-            true // No renew time means expired
-        };
-
-        // Can acquire if we're the holder, or the lease is expired
-        if !is_current_holder && !is_expired {
-            tracing::trace!(
-                component = "leader_election",
-                current_holder = %current_holder,
-                identity = %self.config.identity,
-                "Lease held by another instance"
-            );
-            return Ok(None);
+            // Self-renewal and explicit release both end any prior observation.
+            *observed = None;
         }
 
         let now = Timestamp::now();
@@ -655,11 +680,8 @@ impl LeaderElection {
 
     /// Release the lease held by this instance (client-go `ReleaseOnCancel`
     /// equivalent): clear `holder_identity` and `renew_time` so the next
-    /// `try_acquire_or_renew` on any replica sees the lease as expired
-    /// ("no renew time means expired") and acquires it on its next tick,
-    /// instead of waiting out `lease_duration_secs`. Clearing the holder
-    /// alone would NOT unblock a successor — the acquire path only checks
-    /// `is_current_holder || is_expired`, never holder vacancy.
+    /// `try_acquire_or_renew` on any replica sees a vacant lease and can
+    /// compete immediately. A missing renew time alone does not imply release.
     ///
     /// Only writes if this instance is still the recorded holder; the
     /// `resourceVersion` CAS on `replace()` protects against racing a
@@ -840,8 +862,3 @@ mod fence_tests;
 #[cfg(test)]
 #[path = "../../../../tests/unit/conf_mgr/conf_center/kubernetes/leader_election_test/renewal_tests.rs"]
 mod renewal_tests;
-
-/// Compare elapsed wall time without adding to an untrusted boundary timestamp.
-fn lease_expired(renew_time: Timestamp, duration_secs: i64, now: Timestamp) -> bool {
-    now.duration_since(renew_time) > SignedDuration::from_secs(duration_secs)
-}

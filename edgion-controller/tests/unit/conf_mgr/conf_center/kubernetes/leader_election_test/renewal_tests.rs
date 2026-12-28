@@ -735,16 +735,90 @@ async fn election_wait_accepts_success_only_before_absolute_deadline() {
 }
 
 #[test]
-fn expiry_preserves_strict_boundary_and_handles_timestamp_extrema() {
-    let renewal: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
-    assert!(!lease_expired(renewal, 30, "2026-01-01T00:00:30Z".parse().unwrap()));
-    assert!(lease_expired(
-        renewal,
-        30,
-        "2026-01-01T00:00:30.000000001Z".parse().unwrap()
-    ));
-    assert!(!lease_expired(Timestamp::MAX, 30, renewal));
-    assert!(lease_expired(Timestamp::MIN, 30, renewal));
-    assert!(!lease_expired(Timestamp::MAX, i32::MAX as i64, Timestamp::MAX));
-    assert!(lease_expired(Timestamp::MIN, i32::MAX as i64, Timestamp::MAX));
+fn expiry_uses_the_local_boundary_even_at_timestamp_extrema() {
+    let start = Instant::now();
+    let mut observed = None;
+    for (timestamp, seconds) in [(Timestamp::MIN, None), (Timestamp::MAX, Some(i32::MAX))] {
+        let record = LeaseSpec {
+            holder_identity: Some("controller-b".into()),
+            renew_time: Some(MicroTime(timestamp)),
+            lease_duration_seconds: seconds,
+            ..Default::default()
+        };
+        let boundary = start + Duration::from_secs(seconds.unwrap_or(15) as u64);
+        let mut expired = |now| lease_expired(&mut observed, Some("uid"), &record, now);
+        assert!(!expired(start));
+        assert!(!expired(boundary - Duration::from_nanos(1)));
+        assert!(expired(boundary));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn follower_waits_one_observed_duration_despite_clock_skew() {
+    for renewal in ["2000-01-01T00:00:00Z", "2099-01-01T00:00:00Z"] {
+        let h = Harness::new(10);
+        h.api.write().lease["spec"] = json!({
+            "holderIdentity":"controller-b", "renewTime":renewal,
+            "leaseDurationSeconds":6, "leaseTransitions":3
+        });
+        h.tick(2).await;
+        h.withdrawn();
+        h.tick(4).await;
+        assert!(h.api.read().puts.is_empty());
+        // Metadata churn must affect the CAS version without extending the lease.
+        {
+            let mut state = h.api.write();
+            let mut updated = state.lease.clone();
+            updated["metadata"]["labels"]["other"] = json!("changed");
+            assert_eq!(commit_lease(&mut state.lease, &updated), 200);
+        }
+        h.tick(2).await;
+        assert!(h.election.is_leader());
+        {
+            let state = h.api.read();
+            assert_eq!(state.put_codes, [200]);
+            assert_eq!(state.puts[0]["metadata"]["resourceVersion"], "2");
+            assert_eq!(state.lease["spec"]["leaseTransitions"], 4);
+        }
+        h.stop().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn follower_restarts_observation_on_renewal_and_recreation() {
+    let h = Harness::new(10);
+    h.api.write().lease["spec"] = json!({
+        "holderIdentity":"controller-b", "renewTime":"2000-01-01T00:00:00Z",
+        "leaseDurationSeconds":6
+    });
+    h.tick(2).await;
+    // A backwards wall-clock step is still a renewal.
+    {
+        let mut state = h.api.write();
+        let mut updated = state.lease.clone();
+        updated["spec"]["renewTime"] = json!("1999-12-31T23:59:00Z");
+        assert_eq!(commit_lease(&mut state.lease, &updated), 200);
+    }
+    h.tick(6).await;
+    assert!(h.api.read().puts.is_empty());
+    h.api.write().lease["metadata"]["uid"] = json!("replacement");
+    h.tick(6).await;
+    h.tick(4).await;
+    assert!(h.api.read().puts.is_empty());
+    h.tick(2).await;
+    assert_eq!(h.election.handle().current_fence().unwrap().lease_uid, "replacement");
+    h.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn follower_distinguishes_a_missing_renewal_from_a_vacant_lease() {
+    let h = Harness::new(10);
+    h.api.write().lease["spec"] = json!({"holderIdentity":"controller-b"});
+    h.tick(2).await;
+    h.withdrawn();
+    assert!(h.api.read().puts.is_empty());
+    h.api.write().lease["spec"] = json!({"holderIdentity":"", "renewTime":"2099-01-01T00:00:00Z"});
+    h.tick(2).await;
+    assert!(h.election.is_leader());
+    h.stop().await;
 }

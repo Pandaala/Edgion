@@ -288,10 +288,15 @@ Etcd-mode `leader_election` block below** — the Etcd block has no `lease_name`
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `lease_name` | `String` | `edgion-controller-leader` | Kubernetes Lease resource name |
-| `lease_namespace` | `String` | `edgion-system` | Namespace where the Lease lives |
-| `lease_duration_secs` | `Integer` | `15` | Lease hold duration in seconds (server-side validity on the apiserver) |
+| `lease_namespace` | `String` | Value of `POD_NAMESPACE`, or `default` if unset | Kubernetes Lease namespace. All HA replicas in the same group must use the same Lease name and namespace. |
+| `lease_duration_secs` | `Integer` | `15` | Duration advertised in the Lease, in seconds. A follower can compete for leadership once the election record has remained unchanged for this long. |
 | `renew_deadline_secs` | `Integer` | `10` | Renewal deadline window: the leader keeps leadership across transient errors as long as the last successful renew was within this window. Constraint: `retry_period_secs < renew_deadline_secs < lease_duration_secs` |
 | `retry_period_secs` | `Integer` | `2` | Sleep interval between each acquire/renew attempt (client-go `RetryPeriod`) |
+
+Each follower measures elapsed time with its local monotonic clock. On first seeing another holder,
+even a follower reading an old `renewTime` waits a full lease duration. Observing a renewal or a
+recreated Lease restarts the wait. After a successful release, followers can compete on their next
+check. The retry interval and API latency also affect takeover time.
 
 ### [conf_center] — Etcd Mode
 

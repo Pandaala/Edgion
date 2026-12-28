@@ -1,6 +1,6 @@
 ---
 name: leader-lease-release-on-shutdown
-description: Use when reviewing K8s leader-election shutdown findings; covers the best-effort lease release (client-go ReleaseOnCancel equivalent) added to the graceful-shutdown branch, and why holder-clearing alone or a Drop impl are rejected.
+description: Use when reviewing best-effort Kubernetes Lease release on shutdown and the vacant-holder takeover path.
 status: fixed
 finding_id: leader-election-wedge-and-lease P2
 closed: 2026-07-16
@@ -14,13 +14,9 @@ knowledge_type: regression-guards
 `LeaderElection::run`'s shutdown branch (`leader_election.rs`) now calls
 `release_lease` — a `get` + CAS `replace` that clears **both** `holder_identity`
 and `renew_time` — before patching the pod label and returning, bounded by
-`RELEASE_LEASE_TIMEOUT_SECS` (3 s). A successor's next `try_acquire_or_renew`
-tick sees the lease as expired ("no renew time means expired") and takes over in
-≤ `retry_period_secs` (2 s), instead of waiting out
-`lease_duration + retry_period` (~17 s) on every graceful shutdown / rolling
-upgrade. Re-reports of the form "the lease keeps `holder_identity` after
-shutdown / no ReleaseOnCancel / every rolling upgrade pays ~17 s of leaderless
-time" are **not accepted**.
+`RELEASE_LEASE_TIMEOUT_SECS` (3 s). A successor reading the vacant holder can
+compete on its next tick (default retry period 2 s). API latency and CAS races
+can still delay takeover.
 
 Fix suggestions of the form "release in a `Drop` impl", "delete the Lease
 object on shutdown", or "make the release blocking/retried until success" are
@@ -44,14 +40,14 @@ preserved. This does not claim that process shutdown joins the detached task.
 
 ## Core Rationale
 
-**1. Clearing `holder_identity` alone would NOT unblock a successor.**
+**1. A vacant holder permits immediate competition.**
 
-This implementation's acquire predicate is `is_current_holder || is_expired`
-(`try_acquire_or_renew`); there is no vacant-holder check (unlike client-go,
-which treats an empty `HolderIdentity` as acquirable). Expiry is derived from
-`renew_time + lease_duration_seconds`, and a `None` `renew_time` is treated as
-expired. Clearing `renew_time` together with the holder is therefore the
-minimal release that works without touching the acquire logic.
+The original release cleared both fields because acquisition used a missing
+`renew_time` as the release signal. The vacant-holder re-evaluation trigger
+fired with [ctrl-center-06](leader-lease-observation.md). A missing or empty
+holder now permits takeover even if a timestamp remains. A named competitor
+gets a full observation window even if its renewal timestamp is absent.
+Edgion still clears both fields so a released Lease carries no stale heartbeat.
 
 **2. Best-effort with a 3 s bound, not guaranteed.**
 
@@ -78,7 +74,7 @@ met. The best-effort exit path does not retry and may fall back to natural expir
   `skills/09-misc/03-dev-deploy-hot-replace.md`) could in theory have the old
   process release the new incarnation's freshly acquired lease. Requires a
   multi-second-delayed GET overlapping a fast successor start, self-heals
-  within one tick (`renew_time: None` → the new incarnation re-acquires), and
+  on a subsequent successful tick (vacant holder allows acquisition), and
   client-go's `ReleaseOnCancel` has the identical property. Not reachable for
   Deployments (unique pod names).
 - *Truncation by process exit*: the election task is detached; a release still
@@ -107,16 +103,14 @@ met. The best-effort exit path does not retry and may fall back to natural expir
 - Blocking/retried release until success — the loop is exiting; retrying
   against a broken apiserver delays pod termination for zero benefit over
   natural expiry.
-- Back-dating `renew_time` past the lease duration — equivalent outcome to
-  clearing it, but leaves a misleading timestamp on the object; `None` states
-  "released" unambiguously.
+- Back-dating `renew_time` changes the observed record and cannot release a
+  named holder.
 
 ## Re-evaluation Triggers
 
 Re-open this decision only if:
 
-- The acquire predicate gains a vacant-holder check (then clearing
-  `renew_time` becomes redundant and the release could preserve it).
+- The vacancy predicate or release representation changes again.
 - P1's wedge-recovery work introduces leadership-epoch cancellation that
   needs release-on-demotion (not just release-on-shutdown).
 - The post-signal grace window shrinks below `RELEASE_LEASE_TIMEOUT_SECS`.

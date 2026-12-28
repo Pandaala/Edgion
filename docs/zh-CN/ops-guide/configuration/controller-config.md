@@ -83,9 +83,9 @@ conf_center:
 #   leader_election:
 #     lease_name: edgion-controller-leader
 #     lease_namespace: edgion-system
-#     lease_duration_seconds: 15
-#     renew_deadline_seconds: 10
-#     retry_period_seconds: 2
+#     lease_duration_secs: 15
+#     renew_deadline_secs: 10
+#     retry_period_secs: 2
 #   metadata_filter:
 #     blocked_annotations: []     # 进入内存前移除的注解（默认移除 kubectl/helm 常见大注解）
 #     remove_managed_fields: true # 减少对象体积
@@ -258,10 +258,14 @@ Controller 发现必需资源任务退出时，会立即撤回就绪状态。此
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `lease_name` | `String` | `edgion-controller-leader` | Kubernetes Lease 资源名称 |
-| `lease_namespace` | `String` | `edgion-system` | Kubernetes Lease 所在命名空间 |
-| `lease_duration_seconds` | `Integer` | `15` | 租约持续秒数 |
-| `renew_deadline_seconds` | `Integer` | `10` | 续约截止秒数 |
-| `retry_period_seconds` | `Integer` | `2` | 竞选重试间隔秒数 |
+| `lease_namespace` | `String` | 环境变量 `POD_NAMESPACE` 的值，未设置时为 `default` | Kubernetes Lease 所在命名空间。同一组 HA 副本须使用相同的 Lease 名称和命名空间 |
+| `lease_duration_secs` | `Integer` | `15` | 写入 Lease 的租期（秒）。备用副本观察到选举记录持续不变满此时长后才可竞争接管 |
+| `renew_deadline_secs` | `Integer` | `10` | 主副本自上次成功续租起允许重试的时长（秒）。须满足 `retry_period_secs < renew_deadline_secs < lease_duration_secs` |
+| `retry_period_secs` | `Integer` | `2` | 竞选或续租的重试间隔（秒） |
+
+备用副本用本地单调时钟计时。首次看到其他副本持有的 Lease 时，即使其 `renewTime` 看起来很早，
+也要等待完整租期。观察到续租或 Lease 重建后重新计时。主副本成功释放租约后，
+备用副本可在下一次检查时直接竞争。实际接管时间还受重试间隔和 API 请求延迟影响。
 
 ### [conf_center] — Etcd 模式
 
@@ -506,9 +510,9 @@ conf_center:
   leader_election:
     lease_name: edgion-controller-leader
     lease_namespace: edgion-system
-    lease_duration_seconds: 15
-    renew_deadline_seconds: 10
-    retry_period_seconds: 2
+    lease_duration_secs: 15
+    renew_deadline_secs: 10
+    retry_period_secs: 2
 ```
 
 ### 启用 mTLS

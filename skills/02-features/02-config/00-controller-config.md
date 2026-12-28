@@ -609,7 +609,7 @@ CLI special cases:
 |-------|------|---------|-------------|
 | `lease_name` | `String` | `edgion-controller-leader` | K8s Lease name |
 | `lease_namespace` | `String` | `POD_NAMESPACE`, else `default` | K8s Lease namespace |
-| `lease_duration_secs` | `u64` | `15` | Lease duration in seconds (validity on the apiserver side) |
+| `lease_duration_secs` | `i32` | `15` | Advertised duration in seconds. Followers measure how long the competing election record stays unchanged on a local monotonic clock. |
 | `renew_deadline_secs` | `u64` | `10` | Renewal deadline window: within this window after the most recent successful renewal, the Leader retains leadership and retries even when transient errors (5xx / network) occur, avoiding spurious leader flips caused by apiserver flapping. Constraint: `retry_period_secs < renew_deadline_secs < lease_duration_secs`. |
 | `retry_period_secs` | `u64` | `2` | Uniform sleep interval between each acquire/renew attempt (corresponds to client-go `RetryPeriod`). Roughly `renew_deadline_secs / retry_period_secs` retries occur within a single `renew_deadline_secs` window. |
 
