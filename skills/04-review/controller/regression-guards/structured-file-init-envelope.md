@@ -70,7 +70,10 @@ Reconsider only with profiling and review of the shared envelope boundary.
 The existing helper requires metadata presence, not object shape. It uses
 `yaml::document` for both formats so duplicate string keys cannot be hidden by a
 second JSON parse. Unexpected type or structure errors, such as a complex YAML
-key in an unused extension, allow a typed header read. Missing/non-string kind fields
+key in an unused extension, allow a typed header read. That fallback can miss
+duplicate string keys or reject distinct keys and skip dispatch. See the
+[accepted offline YAML limitation](../../deserialization/intentional-design/offline-yaml-complex-keys.md).
+Missing/non-string kind fields
 remain absent; unknown kind names fail mapping. Malformed documents and missing
 metadata now stop at scan admission, before typed processing. This does not
 promise status sidecars for files rejected before dispatch. Existing aliases and

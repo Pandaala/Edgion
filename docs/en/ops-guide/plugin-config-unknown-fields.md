@@ -65,6 +65,27 @@ envelope. Admin writes persist that marker, so correct the type or upgrade Edgio
 then reapply the original configuration to recover. Nested enums and known
 configuration validation remain unchanged.
 
+## YAML written directly to files or etcd
+
+For `EdgionPlugins`, `EdgionStreamPlugins`, `EdgionConfigData` and `LinkSys`, use unique
+string keys at every level, including extensions you expect the Controller to ignore.
+If an extension uses a sequence or mapping as a key (such as `? [a, b]`), the Controller
+may still load the resource but skip unknown-field detection for the entire document.
+Look for `unknown_fields_json_convert_skip` in the Controller log when this happens.
+
+Such an extension can also affect how the Controller reads other fields in the same document.
+
+- If the extension precedes `metadata`, the annotations `{1_6: first, '1_6': second}`
+  may retain only the second value. With the extension in either position, the Controller
+  may treat distinct keys `1_6` and `16` as duplicates and skip the file at startup.
+- In an `EdgionConfigData` entry of type `Misc`, an unquoted `spec.data.config.id` of
+  `18446744073709551617` can round to `18446744073709551616`. Quote large identifiers
+  to preserve them exactly, for example `'18446744073709551617'`.
+
+Remove complex keys or replace them with string keys, then check the raw YAML with
+`POST /api/v1/validate/{kind}`. This endpoint returns HTTP 400 for documents with
+these complex keys. Moving the extension alone does not prevent all of these outcomes.
+
 ## Where a finding shows up
 
 An operator can see a finding in four places:

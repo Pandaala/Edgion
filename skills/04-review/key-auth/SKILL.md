@@ -16,6 +16,7 @@ before applying a decision to current code.
 
 ## Intentional design
 
+- [Numeric-looking field names in KeyAuth Secrets](intentional-design/secret-yaml-field-names.md)
 - [`extract_first` / `extract_key` duplication — DESIGN-TRADEOFF (not consolidated)](intentional-design/extract-first-not-shared.md)
 
 ## Regression guards

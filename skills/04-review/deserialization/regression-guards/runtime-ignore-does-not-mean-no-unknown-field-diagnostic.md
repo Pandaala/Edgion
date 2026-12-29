@@ -48,10 +48,13 @@ only after another temporary document passes the recursive string-key check.
 That retry does not replace the initial document check. No view enters a
 resource, cache or transport object.
 
-Syntax and duplicate errors remain fatal. For the four advisory kinds, an
+Syntax and duplicate errors returned by the initial projection remain fatal.
+For the four advisory kinds, an
 unexpected structure or type during projection (for example a complex key in
 an ignored extension) permits typed decoding. Successful typed decoding then
-skips the unavailable diagnostic view with a location-only warning. The
+skips the unavailable diagnostic view with a location-only warning. A projection
+that stops early can leave string-key and integer checks incomplete. See the
+[accepted complex-key limitation](../intentional-design/offline-yaml-complex-keys.md). The
 standalone API-version validator still parses its own input. The offline
 ConfigMap, complex-key and unknown-field seam tests exercise these boundaries.
 
