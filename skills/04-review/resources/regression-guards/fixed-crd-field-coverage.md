@@ -64,6 +64,30 @@ records runtime rejection of explicit unsupported metadata before Secret lookup.
 
 ## Verification and re-evaluation
 
+### Focused local checks
+
+`crd-unified-check-entrypoint` corrected a gap in the local command. Running
+`./cicd/checks/check_crd_coverage.sh` used to select only field and condition
+coverage, so changes such as adding a plugin type whitelist could pass locally.
+The script now runs `check_open_extension_types.py` and selects these existing
+`edgion-resources` integration targets explicitly with one locked Cargo invocation.
+
+- `crd_coverage`, `crd_field_contract_parity`, `crd_pattern_canonical`
+- `flat_status_envelope`, `open_extension_types`, `waf_request_body_crd`
+- `plugin_crd_condition_coverage`, `plugin_crd_type_coverage`, `stream_plugin_crd_type_coverage`
+
+Revisit the list when tests reading committed custom CRDs are added or renamed.
+`condition_set_schema` exercises Rust condition shapes and validation without
+reading those CRDs. It stays outside the focused command.
+
+Running the omitted targets exposed a missing `ConfigEntry::WasmArtifact` example in
+the extension serializer inventory. Adding a file-source example exercised the
+existing tag, config and round-trip assertions. The unified command passed all
+70 Rust cases and the Python check without changing tracked config or lock files.
+Injected Python and Cargo failures returned their respective nonzero exit codes.
+
+### Original fixed-field verification
+
 The initial run passed 27 tests and failed complete parity on the four missing
 and five stale fields above, demonstrating the guard against the actual drift.
 After the minimal CRD correction, `./cicd/checks/check_crd_coverage.sh` passed

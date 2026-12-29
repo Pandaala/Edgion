@@ -251,6 +251,13 @@ fn known_extension_serializers_preserve_every_tag_and_concrete_config() {
     );
     check!(
         ConfigEntry,
+        WasmArtifact,
+        "WasmArtifact",
+        json!({"source":{"file":"demo.wasm"}}),
+        data_tags
+    );
+    check!(
+        ConfigEntry,
         Misc,
         "Misc",
         json!({"vendor":[true,42,"opaque"]}),

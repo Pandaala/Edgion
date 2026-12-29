@@ -27,6 +27,13 @@ Every field must be classified deliberately.
 
 ## Automated guards
 
+Run `./cicd/checks/check_crd_coverage.sh` from the repository root with Cargo and
+Python 3 with PyYAML. It runs the open-extension check and the `edgion-resources`
+integration targets that read committed custom CRDs. These include canonical regex
+patterns, controller status maps, nested plugin conditions and WAF request-body
+schemas alongside the guards below. A failure returns a nonzero exit status.
+Passing these local checks does not establish live Kubernetes admission behavior.
+
 `edgion-resources/tests/crd_coverage.rs` compares fixed property names in `spec` and `status`
 for every served version of all nine custom CRDs. Its explicit scope inventory must match
 the committed CRD file set. The existing bidirectional diff operates on projections that
@@ -92,11 +99,10 @@ contracts that property-presence checks cannot establish.
 2. Update the Rust type, committed CRD, Controller resolver, Gateway consumer, examples, and status
    behavior as applicable.
 3. Audit resolved Secret/credential fields for both `#[schemars(skip)]` and a redaction adapter.
-4. Run:
+4. Run the focused guards, workspace check and documentation validation.
 
 ```bash
 ./cicd/checks/check_crd_coverage.sh
-cargo test -p edgion-resources --test plugin_crd_type_coverage
 cargo check --workspace --all-targets
 python3 cicd/checks/validate_agent_docs.py
 ```
