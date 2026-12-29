@@ -23,7 +23,7 @@ sizing and the accumulated lengths. It copied each reference array, serialized
 the action again on every attempt and reserved 256 bytes per document.
 
 `SubBatch` now moves `docs` and `wire_bytes` together into the sender.
-`encode_ndjson` reserves that length for an independently owned request body
+`encode_ndjson_body` reserves that length for an independently owned request body
 on each attempt. Transport and 5xx retries keep the current set. For
 [correlated item-level 429s](es-bulk-item-level-429-retry.md), the classifier
 returns strictly increasing indices into the current attempt. In-place
@@ -46,8 +46,10 @@ using the same partitioner. It covers escaping, multibyte documents, four
 exact-limit bodies and an oversized drop. This is a local preparation
 comparison, not a throughput or network benchmark.
 `bulk_repeated_429_uses_current_positions_and_exact_wire_bytes` checks two
-successive subset selections. Test builds check encoded length against the
-computed byte count on each attempt.
+successive subset selections. The unit-test module wraps the production
+encoder with `encode_ndjson` to check each attempt against its computed byte
+count even when debug assertions are disabled. The assertion belongs in
+the test module under the [unit-test layout rules](../../../05-testing/00-unit-testing.md).
 
 For IMPROVE-GATEWAY-05, `cargo test -p edgion-gateway --lib elasticsearch`
 passed 73 tests. The four-body fixture recorded 19 allocation calls for

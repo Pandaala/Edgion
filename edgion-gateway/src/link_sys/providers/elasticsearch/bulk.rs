@@ -535,7 +535,12 @@ pub fn build_ndjson_body<S: AsRef<str>>(docs: &[S], index_name: &str) -> String 
     encode_ndjson(docs, &header_line, wire_bytes)
 }
 
-fn encode_ndjson<S: AsRef<str>>(docs: &[S], header_line: &str, wire_bytes: usize) -> String {
+#[cfg(not(test))]
+use self::encode_ndjson_body as encode_ndjson;
+#[cfg(test)]
+use tests::encode_ndjson;
+
+fn encode_ndjson_body<S: AsRef<str>>(docs: &[S], header_line: &str, wire_bytes: usize) -> String {
     let mut body = String::with_capacity(wire_bytes);
     for doc in docs {
         body.push_str(header_line);
@@ -543,8 +548,6 @@ fn encode_ndjson<S: AsRef<str>>(docs: &[S], header_line: &str, wire_bytes: usize
         body.push_str(doc.as_ref());
         body.push('\n');
     }
-    #[cfg(test)]
-    assert_eq!(body.len(), wire_bytes);
     body
 }
 

@@ -62,6 +62,12 @@ fn assert_date_format_drop(event: &BulkEvent, count: u64) {
 
 const TEST_HEADER: &str = r#"{"index":{"_index":"test"}}"#;
 
+pub(super) fn encode_ndjson<S: AsRef<str>>(docs: &[S], header_line: &str, wire_bytes: usize) -> String {
+    let body = encode_ndjson_body(docs, header_line, wire_bytes);
+    assert_eq!(body.len(), wire_bytes);
+    body
+}
+
 fn test_sub_batch<'a>(docs: &[&'a str]) -> SubBatch<'a> {
     SubBatch {
         docs: docs.to_vec(),
