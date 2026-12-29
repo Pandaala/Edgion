@@ -1497,15 +1497,15 @@ if request_ts == nil or ts - request_ts > 300 {
 
 **Signature**: `time_format(timestamp, format)` → `Str`
 
-Formats a Unix timestamp as a string. The format string uses the `chrono` crate format specification (similar to C's `strftime`). Returns `nil` if the timestamp is invalid.
+Formats Unix seconds in UTC using `strftime` directives. Returns `nil` for a missing timestamp or one outside Jiff's `Timestamp` range.
 
 **Parameters**:
 - `timestamp` (Int) — Unix timestamp (seconds)
-- `format` (Str) — chrono format string, e.g. `"%Y-%m-%dT%H:%M:%SZ"`
+- `format` (Str) — UTC format string, e.g. `"%Y-%m-%dT%H:%M:%SZ"`
 
 **Return value**: Formatted time string
 
-**Constraints**: The format string must be at most 256 bytes; a runtime error is triggered if it exceeds this limit. An invalid format specifier (e.g. an unknown `%X`) also raises a runtime error rather than returning a string.
+**Constraints**: Formats longer than 256 bytes and unsupported directives such as `%Q` raise a runtime error. Use `%Z` for `UTC`, `%z` for `+0000`, or `%%` for a literal percent sign.
 
 **Common format characters**:
 - `%Y` — 4-digit year

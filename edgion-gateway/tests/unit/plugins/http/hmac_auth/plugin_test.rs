@@ -90,8 +90,36 @@ async fn constructor_retains_only_live_policy_and_one_verifier_generation() {
     assert_ne!(credential.secret.as_ptr(), source_secret_ptr);
 }
 
+#[test]
+fn signed_date_preserves_offsets_and_rejects_unknown_zones() {
+    for date in [
+        "Thu, 01 Jan 1970 00:00:00 GMT",
+        "Thu, 01 Jan 1970 00:00:00 GMT(UTC)",
+        r"Thu, 01 Jan 1970 00:00:00 +0000 (a) (b (c) \))",
+        "Thu, 01 Jan 1970 23:59:00 +2359",
+        "Wed, 31 Dec 1969 19:00:00 EST",
+        "1 Jan 1970 01:00:00 +0100",
+        "1970-01-01T01:00:00.123+01:00",
+    ] {
+        assert_eq!(HmacAuth::signed_date_seconds(date), Some(0), "{date}");
+    }
+    for date in [
+        "Thu, 01 Jan 1970 00:00:00 XYZ",
+        "Thu, 01 Jan 1970 00:00:00 +2400",
+        "Thu, 01 Jan 1970 00:00:00 -2559",
+        "Thu, 01 Jan 1970 00:00:00 GMT (a) trailing",
+        "Thu, 01 Jan 1970 00:00:00 GMT (a) (b",
+        "Wed, 01 Jan 1970 00:00:00 GMT",
+        "1970-01-01T00:00:00Z[UTC]",
+    ] {
+        assert_eq!(HmacAuth::signed_date_seconds(date), None, "{date}");
+    }
+}
+
 fn rfc2822_now() -> String {
-    Utc::now().to_rfc2822()
+    jiff::fmt::rfc2822::DateTimePrinter::new()
+        .timestamp_to_string(&jiff::Timestamp::now())
+        .unwrap()
 }
 
 #[test]

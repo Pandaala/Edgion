@@ -28,9 +28,13 @@ delivery acknowledgement, or recovery of already-queued documents.
 ARCH-025 found that unvalidated patterns reached Chrono formatting followed by
 `to_string` on first nonempty flush, allowing a configuration error to panic and
 terminate the worker. Chrono 0.4.45 parses `%#z` but cannot format it, so checking
-only strftime syntax misses this case. The canonical validator formats a fixed UTC
-timestamp through fallible `DelayedFormat::write_to` into a discard `fmt::Write`
-sink. It neither echoes operator input nor constructs generated validation output.
+only strftime syntax missed this case. During `migrate-chrono-to-jiff`, the
+validator and runtime moved to `edgion_resources::utc_format::write_utc`,
+also used by [DSL time_format](../../dsl/regression-guards/chrono-display-panic.md).
+Both reject `%#z`, Jiff's `%Q` and arbitrary widths. Both preserve `%Z` as
+`UTC`, `%+` with a numeric UTC offset and the configured fractional precision.
+Validation writes the Unix epoch to a discard `fmt::Write` sink. It neither
+echoes operator input nor constructs generated validation output.
 
 Gateway admission precedes the persistent runner's reuse/build decision. Ordinary
 preparation failure retains its existing last-good behavior; forced rebuild retains
@@ -64,7 +68,7 @@ Existing NDJSON and retry tests retain their identities. These are network-free
 failure regressions, not evidence of live Elasticsearch delivery or every scheduler
 order. Fresh executed checks are recorded in the implementation task after execution.
 
-Re-evaluate if Chrono formatting capabilities, time-zone ownership, candidate
+Re-evaluate if Jiff or the shared directive set, time-zone ownership, candidate
 admission ordering, bulk failure policy or fallback semantics change. No assumption
 that historical test results establish the current source is required.
 

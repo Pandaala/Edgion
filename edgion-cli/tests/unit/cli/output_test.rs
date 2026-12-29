@@ -1,52 +1,50 @@
 use super::*;
-use chrono::Duration;
+use jiff::SignedDuration;
 use std::collections::BTreeMap;
 
-fn now() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-05-18T12:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc)
+fn now() -> Timestamp {
+    "2026-05-18T12:00:00Z".parse().unwrap()
 }
 
 #[test]
 fn age_seconds_under_60() {
-    let creation = now() - Duration::seconds(5);
+    let creation = now() - SignedDuration::from_secs(5);
     assert_eq!(format_age(Some(creation), now()), "5s");
 }
 
 #[test]
 fn age_exactly_60s_rolls_to_1m() {
-    let creation = now() - Duration::seconds(60);
+    let creation = now() - SignedDuration::from_secs(60);
     assert_eq!(format_age(Some(creation), now()), "1m");
 }
 
 #[test]
 fn age_minutes_under_60() {
-    let creation = now() - Duration::minutes(45);
+    let creation = now() - SignedDuration::from_mins(45);
     assert_eq!(format_age(Some(creation), now()), "45m");
 }
 
 #[test]
 fn age_exactly_3600s_rolls_to_1h() {
-    let creation = now() - Duration::seconds(3600);
+    let creation = now() - SignedDuration::from_secs(3600);
     assert_eq!(format_age(Some(creation), now()), "1h");
 }
 
 #[test]
 fn age_hours_under_24() {
-    let creation = now() - Duration::hours(5);
+    let creation = now() - SignedDuration::from_hours(5);
     assert_eq!(format_age(Some(creation), now()), "5h");
 }
 
 #[test]
 fn age_exactly_86400s_rolls_to_1d() {
-    let creation = now() - Duration::seconds(86400);
+    let creation = now() - SignedDuration::from_secs(86400);
     assert_eq!(format_age(Some(creation), now()), "1d");
 }
 
 #[test]
 fn age_days() {
-    let creation = now() - Duration::days(7);
+    let creation = now() - SignedDuration::from_hours(7 * 24);
     assert_eq!(format_age(Some(creation), now()), "7d");
 }
 
@@ -57,7 +55,7 @@ fn age_none_is_unknown() {
 
 #[test]
 fn age_negative_duration_is_unknown() {
-    let creation = now() + Duration::seconds(10);
+    let creation = now() + SignedDuration::from_secs(10);
     assert_eq!(format_age(Some(creation), now()), "<unknown>");
 }
 

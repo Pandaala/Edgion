@@ -113,7 +113,7 @@ instant-acme.workspace = true
 
 # Misc utilities
 tempfile.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 uuid.workspace = true
 percent-encoding.workspace = true
 parking_lot.workspace = true

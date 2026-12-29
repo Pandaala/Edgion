@@ -163,7 +163,8 @@ pub struct ListResult<T = ConfEntry> {
 #[serde(rename_all = "camelCase")]
 pub struct SourceCount {
     pub total: u64,
-    pub observed_at: chrono::DateTime<chrono::Utc>,
+    #[serde(serialize_with = "edgion_common::time::serialize_rfc3339_timestamp")]
+    pub observed_at: jiff::Timestamp,
     pub consistency: CountConsistency,
 }
 #[derive(Debug, Clone, Copy, Serialize)]

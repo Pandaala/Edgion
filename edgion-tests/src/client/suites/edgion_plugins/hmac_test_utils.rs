@@ -1,5 +1,4 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use chrono::Utc;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 
@@ -26,7 +25,9 @@ pub(super) fn build_hmac_headers(
         request_target.push_str(query);
     }
 
-    let date = Utc::now().to_rfc2822();
+    let date = jiff::fmt::rfc2822::DateTimePrinter::new()
+        .timestamp_to_string(&jiff::Timestamp::now())
+        .expect("current UTC date is representable");
     let digest = body.map(|body| format!("SHA-256={}", STANDARD.encode(Sha256::digest(body))));
     let mut signed_headers = vec!["@request-target", "host", "date"];
     let mut signing_lines = vec![

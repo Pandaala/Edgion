@@ -144,10 +144,8 @@ fn borrowed_ip_keys_keep_direct_and_resolved_identities_distinct() {
     }
 }
 
-fn fixed_utc(value: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(value)
-        .expect("valid fixed timestamp")
-        .with_timezone(&Utc)
+fn fixed_utc(value: &str) -> SignedDuration {
+    value.parse::<Timestamp>().expect("valid fixed timestamp").as_duration()
 }
 
 fn compile_time_range(condition: &TimeRangeCondition) -> CompiledCondition {
@@ -197,6 +195,26 @@ fn time_range_matches_at_is_after_inclusive_and_before_exclusive() {
     assert!(time_range.evaluate_at(&fixed_utc("2025-01-01T00:00:00Z")));
     assert!(time_range.evaluate_at(&fixed_utc("2025-01-01T00:30:00Z")));
     assert!(!time_range.evaluate_at(&fixed_utc("2025-01-01T01:00:00Z")));
+}
+
+#[test]
+fn time_range_validation_and_compilation_share_strict_bounds() {
+    let mut condition = TimeRangeCondition {
+        after: Some("1970-01-01T00:59:59.999999999+01:00".to_owned()),
+        before: Some("9999-12-31T23:59:59Z".to_owned()),
+        negate: false,
+        descriptor: Box::from(""),
+    };
+    assert!(condition.validate().is_ok());
+    let compiled = compile_time_range(&condition);
+    let bounds = compiled_time_range(&compiled);
+    assert_eq!(bounds.after, Some(SignedDuration::from_nanos(-1)));
+    assert_eq!(bounds.before, Some(SignedDuration::from_secs(253_402_300_799)));
+    for invalid in ["2026-01-01T12:00Z", "2026-01-01T12:00:00Z[UTC]"] {
+        condition.before = Some(invalid.to_owned());
+        assert!(condition.validate().is_err());
+        assert_eq!(parse_time_range_bound(condition.before.as_deref()), None);
+    }
 }
 
 #[test]
@@ -334,7 +352,7 @@ fn mixed_any_of_matching_direct_short_circuits_later_named_group() {
 #[tokio::test]
 async fn unresolved_then_body_hmac_preserves_body_terminal_error() {
     let secret = b"body-hmac-secret-at-least-32-bytes";
-    let date = Utc::now().to_rfc2822();
+    let date = httpdate::fmt_http_date(std::time::SystemTime::now());
     let digest = "SHA-256=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     let signing_string = format!("date: {date}\ndigest: {digest}");
     let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("valid HMAC key");

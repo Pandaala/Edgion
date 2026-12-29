@@ -57,7 +57,7 @@ impl MetricsState {
         if let Some(validity) = self.sync_client.installed_cert_validity() {
             super::registry::GatewayMetrics::record_conf_sync_cert_expiry(
                 validity,
-                chrono::Utc::now().timestamp(),
+                jiff::Timestamp::now().as_second(),
                 &mut state,
             );
         }

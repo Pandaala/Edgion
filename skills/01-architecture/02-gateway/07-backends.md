@@ -534,7 +534,7 @@ another EGC. Controller remains responsible for tenant ReferenceGrant stripping.
 ### Policy precedence precision
 
 BTP and EBTP cold preparation consume schema-hidden `spec.preparedPrecedence`,
-derived on every Controller parse from source metadata. Its chrono timestamp
+derived on every Controller parse from source metadata. Its Jiff timestamp
 preserves fractional precision through conf-sync List/Watch; metadata Time is
 not a fallback. Prepared missing time sorts last, whereas missing preparation is
 invalid. BTP retains invalid target occupancy, and EBTP withdraws eligibility.

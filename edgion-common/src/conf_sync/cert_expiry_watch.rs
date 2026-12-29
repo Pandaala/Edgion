@@ -299,7 +299,7 @@ pub fn spawn_expiry_watch(side: &'static str, source: CertSource) {
         let mut state = ExpiryWatchState::default();
         loop {
             interval.tick().await;
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             check_and_report(side, &source, now, &mut state);
         }
     });

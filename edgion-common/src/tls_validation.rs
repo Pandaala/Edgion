@@ -710,11 +710,7 @@ fn check_expiration(not_before_ts: i64, not_after_ts: i64) -> Result<(), CertVal
     .validity_error(now)
     .is_some()
     {
-        let fmt = |ts: i64| {
-            chrono::DateTime::from_timestamp(ts, 0)
-                .map(|dt: chrono::DateTime<chrono::Utc>| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
-                .unwrap_or_else(|| ts.to_string())
-        };
+        let fmt = |ts: i64| crate::time::format_epoch_seconds(ts).unwrap_or_else(|| ts.to_string());
         return Err(CertValidationError::CertExpired {
             not_before: fmt(not_before_ts),
             not_after: fmt(not_after_ts),

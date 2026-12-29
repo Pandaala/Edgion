@@ -1,6 +1,6 @@
 //! Read-only certificate summaries. Never serialize a Secret, key, DER or parser error.
 use crate::cert_util::LeafValidity;
-use chrono::{DateTime, SecondsFormat};
+use crate::time::format_epoch_seconds;
 use serde::{Deserialize, Serialize};
 use x509_parser::prelude::*;
 
@@ -122,7 +122,6 @@ pub fn certificate_info(leaf_der: &[u8], chain_length: usize, now: i64) -> Optio
         return None;
     }
     let validity = LeafValidity::from_certificate(&cert);
-    let timestamp = |t| DateTime::from_timestamp(t, 0).map(|v| v.to_rfc3339_opts(SecondsFormat::Secs, true));
     let mut dns_names = Vec::new();
     let mut dns_names_truncated = false;
     if let Some(san) = cert.subject_alternative_name().ok()? {
@@ -159,8 +158,8 @@ pub fn certificate_info(leaf_der: &[u8], chain_length: usize, now: i64) -> Optio
         dns_names,
         dns_names_truncated,
         key_algorithm: algorithm.into(),
-        not_before: timestamp(validity.not_before)?,
-        not_after: timestamp(validity.not_after)?,
+        not_before: format_epoch_seconds(validity.not_before)?,
+        not_after: format_epoch_seconds(validity.not_after)?,
         remaining_seconds: validity.remaining_seconds(now),
         time_status: match validity.validity_error(now) {
             None => "Valid",

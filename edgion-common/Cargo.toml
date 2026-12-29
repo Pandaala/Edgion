@@ -54,7 +54,7 @@ x509-parser.workspace = true
 axum.workspace = true
 
 # Utilities
-chrono.workspace = true
+jiff.workspace = true
 httpdate.workspace = true
 parking_lot.workspace = true
 rand.workspace = true

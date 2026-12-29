@@ -39,7 +39,7 @@ impl<'a> TcpLogEntry<'a> {
         let status = ctx.status.as_str();
 
         Self {
-            ts: chrono::Utc::now().timestamp_millis(),
+            ts: edgion_common::time::now_epoch_millis(),
             listener_port: ctx.listener_port,
             direct_peer_ip: &ctx.direct_peer_ip,
             direct_peer_port: ctx.direct_peer_port,

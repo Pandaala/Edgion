@@ -1,9 +1,10 @@
 //! Pure certificate-rotation math (spec §6 Task 1). No I/O, no clocks — `now`
 //! and `last_firing` are always inputs, so every decision is table-testable.
 
-use chrono::{DateTime, TimeZone};
 use edgion_common::conf_sync::cert_expiry_watch::WARN_THRESHOLD;
 use edgion_common::conf_sync::config::{ConfSyncRotationConfig, RotationPolicy};
+use jiff::tz::{TimeZone, TimeZoneDatabase};
+use jiff::{Timestamp, Zoned};
 use time::OffsetDateTime;
 
 /// Leaf notBefore backdate against clock skew (spec §8 F7). The ONE shared
@@ -124,9 +125,14 @@ pub fn ca_renewal_due(ca: (OffsetDateTime, OffsetDateTime), now: OffsetDateTime)
     ca.1 - now <= threshold
 }
 
-fn resolve_tz(tz: &str) -> anyhow::Result<chrono_tz::Tz> {
-    tz.parse::<chrono_tz::Tz>()
-        .map_err(|_| anyhow::anyhow!("unknown IANA timezone '{tz}'"))
+fn resolve_tz(tz: &str) -> anyhow::Result<TimeZone> {
+    // Use the same embedded IANA data even in slim images. Jiff also accepts
+    // case-insensitive names and placeholder zones, unlike this config.
+    TimeZoneDatabase::bundled()
+        .get(tz)
+        .ok()
+        .filter(|zone| tz != "Factory" && zone.iana_name() == Some(tz))
+        .ok_or_else(|| anyhow::anyhow!("unknown IANA timezone '{tz}'"))
 }
 
 fn parse_cron(schedule: &str) -> anyhow::Result<croner::Cron> {
@@ -135,12 +141,8 @@ fn parse_cron(schedule: &str) -> anyhow::Result<croner::Cron> {
         .map_err(|e| anyhow::anyhow!("invalid cron expression '{schedule}': {e}"))
 }
 
-fn odt_to_chrono(t: OffsetDateTime, tz: chrono_tz::Tz) -> DateTime<chrono_tz::Tz> {
-    tz.timestamp_opt(t.unix_timestamp(), 0).single().expect("valid unix ts")
-}
-
-fn chrono_to_odt(t: &DateTime<chrono_tz::Tz>) -> OffsetDateTime {
-    OffsetDateTime::from_unix_timestamp(t.timestamp()).expect("valid unix ts")
+fn scheduled_time(t: OffsetDateTime, tz: TimeZone) -> anyhow::Result<Zoned> {
+    Ok(Timestamp::from_second(t.unix_timestamp())?.to_zoned(tz))
 }
 
 /// Most recent firing at or before `now`. Backed by croner's native
@@ -149,9 +151,9 @@ fn chrono_to_odt(t: &DateTime<chrono_tz::Tz>) -> OffsetDateTime {
 pub fn last_firing(schedule: &str, tz: &str, now: OffsetDateTime) -> anyhow::Result<Option<OffsetDateTime>> {
     let cron = parse_cron(schedule)?;
     let tz = resolve_tz(tz)?;
-    let now_c = odt_to_chrono(now, tz);
-    match cron.find_previous_occurrence(&now_c, true) {
-        Ok(prev) => Ok(Some(chrono_to_odt(&prev))),
+    let now = scheduled_time(now, tz)?;
+    match cron.find_previous_occurrence(&now, true) {
+        Ok(prev) => Ok(Some(OffsetDateTime::from_unix_timestamp(prev.timestamp().as_second())?)),
         // No previous occurrence within croner's search bound: never fired
         // (or the schedule never fires at all) — not an error for this query.
         Err(_) => Ok(None),
@@ -161,36 +163,36 @@ pub fn last_firing(schedule: &str, tz: &str, now: OffsetDateTime) -> anyhow::Res
 /// Max gap between consecutive firings over the next 366 days (spec §4.2
 /// feasibility check). None = the schedule never fires in the horizon.
 ///
-/// Edge case (not exercised by the current test matrix, which only covers
-/// daily/weekly/per-minute schedules — all of which fire many times within
-/// 366 days): a schedule with EXACTLY ONE firing in the horizon yields
+/// A schedule with exactly one firing in the horizon yields
 /// `prev = Some(_)` but `max_gap` stays zero (no second firing to diff
 /// against). We fall back to a nominal 60s gap in that case rather than
 /// reporting a zero gap (which would make `validate_schedule_controller`'s
 /// `guard < 2 x max_gap` check meaningless).
 pub fn max_cron_gap(schedule: &str, tz: &str) -> anyhow::Result<Option<std::time::Duration>> {
+    max_cron_gap_from(schedule, tz, OffsetDateTime::now_utc())
+}
+
+fn max_cron_gap_from(schedule: &str, tz: &str, start: OffsetDateTime) -> anyhow::Result<Option<std::time::Duration>> {
     let cron = parse_cron(schedule)?;
     let tz = resolve_tz(tz)?;
-    let start = OffsetDateTime::now_utc();
-    let horizon = start + time::Duration::days(366);
-    let mut cursor = odt_to_chrono(start, tz);
-    let horizon_c = odt_to_chrono(horizon, tz);
-    let mut prev: Option<DateTime<chrono_tz::Tz>> = None;
+    let horizon = (start + time::Duration::days(366)).unix_timestamp();
+    let mut cursor = scheduled_time(start, tz)?;
+    let mut prev: Option<Timestamp> = None;
     let mut max_gap = std::time::Duration::ZERO;
     // Cap iterations so a per-minute cron doesn't walk 500k firings: once we have
     // seen 10 000 firings the max gap is established for any practical pattern.
     for _ in 0..10_000 {
         let next = match cron.find_next_occurrence(&cursor, false) {
-            Ok(n) if n <= horizon_c => n,
+            Ok(n) if n.timestamp().as_second() <= horizon => n,
             _ => break,
         };
         if let Some(p) = prev {
-            let gap = (next - p).to_std().unwrap_or_default();
+            let gap = std::time::Duration::try_from(next.timestamp().duration_since(p))?;
             if gap > max_gap {
                 max_gap = gap;
             }
         }
-        prev = Some(next);
+        prev = Some(next.timestamp());
         cursor = next;
     }
     Ok(prev.map(|_| {

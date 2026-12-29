@@ -255,7 +255,7 @@ impl EtcdStorage {
                     if next.is_none() {
                         return Ok(SourceCount {
                             total,
-                            observed_at: chrono::Utc::now(),
+                            observed_at: jiff::Timestamp::now(),
                             consistency: CountConsistency::SourceSnapshot,
                         });
                     }

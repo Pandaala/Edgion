@@ -1277,25 +1277,18 @@ impl Vm {
                         })
                     }
                 };
-                let dt = chrono::DateTime::from_timestamp(timestamp, 0);
-                match dt {
-                    Some(dt) => {
-                        // Write directly into the result buffer while preserving format errors.
-                        // DelayedFormat::to_string() panics on invalid specifiers (e.g. "%Q").
-                        let mut formatted = String::new();
-                        match dt.format(&format).write_to(&mut formatted) {
-                            Ok(()) => {
-                                check_string_len(&formatted, self.limits.max_string_len)?;
-                                Ok(Value::Str(formatted.into()))
-                            }
-                            Err(_) => Err(RuntimeError::ApiError {
-                                function: "time_format".into(),
-                                message: format!("invalid format string: {:?}", format),
-                            }),
-                        }
+                let Ok(timestamp) = jiff::Timestamp::from_second(timestamp) else {
+                    return Ok(Value::Nil);
+                };
+                let mut formatted = String::new();
+                edgion_resources::utc_format::write_utc(&mut formatted, timestamp, &format).map_err(|_| {
+                    RuntimeError::ApiError {
+                        function: "time_format".into(),
+                        message: format!("invalid format string: {:?}", format),
                     }
-                    None => Ok(Value::Nil),
-                }
+                })?;
+                check_string_len(&formatted, self.limits.max_string_len)?;
+                Ok(Value::Str(formatted.into()))
             }
             BuiltinId::IpInCidr => {
                 let cidr_str = state.pop()?.runtime_string()?;

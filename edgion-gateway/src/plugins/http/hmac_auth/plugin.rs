@@ -16,7 +16,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use chrono::{DateTime, Utc};
 use hmac::{digest::OutputSizeUser, Hmac, Mac};
 #[cfg(test)]
 use sha2::Digest;
@@ -667,6 +666,56 @@ impl HmacAuth {
         Ok(expected.trim())
     }
 
+    // RFC 2822 allows adjacent or repeated trailing comments. Jiff accepts
+    // only one, so validate the entire suffix before parsing the date.
+    fn date_without_comments(value: &str) -> Option<&str> {
+        let Some(start) = value.find('(') else {
+            return Some(value);
+        };
+        let mut depth = 0_usize;
+        let mut bytes = value[start..].bytes();
+        while let Some(byte) = bytes.next() {
+            match byte {
+                b'(' => depth += 1,
+                b' ' | b'\t' => {}
+                _ if depth == 0 => return None,
+                b')' => depth -= 1,
+                b'\\' => {
+                    bytes.next()?;
+                }
+                _ => {}
+            }
+        }
+        (depth == 0).then_some(&value[..start])
+    }
+
+    fn signed_date_seconds(value: &str) -> Option<i64> {
+        if value.as_bytes().get(4) == Some(&b'-') {
+            let timestamp = edgion_resources::timestamp::parse_rfc3339(value).ok()?;
+            return i64::try_from(timestamp.as_nanosecond().div_euclid(1_000_000_000)).ok();
+        }
+
+        // Jiff treats unknown alphabetic RFC 2822 zones as UTC. Signed dates
+        // only admit numeric offsets and the recognized legacy zone names.
+        let date = Self::date_without_comments(value)?;
+        let zone = date.split_ascii_whitespace().next_back()?;
+        if matches!(*zone.as_bytes(), [b'+' | b'-', h, l, _, _] if [h, l] >= *b"24") {
+            return None;
+        }
+        if zone.len() >= 3
+            && zone.as_bytes()[0].is_ascii_alphabetic()
+            && !["GMT", "EST", "EDT", "CST", "CDT", "MST", "MDT", "PST", "PDT"]
+                .iter()
+                .any(|name| zone.eq_ignore_ascii_case(name))
+        {
+            return None;
+        }
+        jiff::fmt::rfc2822::DateTimeParser::new()
+            .parse_timestamp(date)
+            .ok()
+            .map(|timestamp| timestamp.as_second())
+    }
+
     /// Validate Date/X-Date clock skew.
     fn validate_clock_skew(
         session: &dyn PluginSession,
@@ -675,12 +724,8 @@ impl HmacAuth {
     ) -> Result<(), &'static str> {
         let date_str = session.header_str(signed_date_header).ok_or("Missing Date header")?;
 
-        let parsed = DateTime::parse_from_rfc2822(date_str)
-            .or_else(|_| DateTime::parse_from_rfc3339(date_str))
-            .map_err(|_| "Invalid Date header")?;
-
-        let request_ts = parsed.timestamp();
-        let now_ts = Utc::now().timestamp();
+        let request_ts = Self::signed_date_seconds(date_str).ok_or("Invalid Date header")?;
+        let now_ts = jiff::Timestamp::now().as_second();
         let diff = now_ts.abs_diff(request_ts);
         if diff > max_skew {
             return Err("Clock skew exceeded");

@@ -81,7 +81,7 @@ axum.workspace = true
 # Utilities
 bytes.workspace = true
 base64.workspace = true
-chrono.workspace = true
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 parking_lot.workspace = true
 uuid.workspace = true
 arc-swap.workspace = true
@@ -113,7 +113,6 @@ rcgen.workspace = true
 time.workspace = true
 tower.workspace = true
 croner.workspace = true
-chrono-tz.workspace = true
 
 
 [build-dependencies]

@@ -231,7 +231,7 @@ impl EsBulkConfig {
     pub fn current_index_name(&self) -> Result<String, fmt::Error> {
         let mut name = self.index_prefix.clone();
         name.push('-');
-        chrono::Utc::now().format(&self.date_pattern).write_to(&mut name)?;
+        edgion_resources::utc_format::write_utc(&mut name, jiff::Timestamp::now(), &self.date_pattern)?;
         Ok(name)
     }
 }

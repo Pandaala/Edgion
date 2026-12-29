@@ -258,6 +258,7 @@ fn test_time_format_output_and_byte_boundaries() {
     for (format, expected) in [
         ("literal", "literal"),
         ("%Y-%m-%d %H:%M:%S %z %Z", "1970-01-01 00:00:00 +0000 UTC"),
+        ("%+ %f %%Q", "1970-01-01T00:00:00+00:00 000000000 %Q"),
         ("%%:%n%téπ", "%:\n\téπ"),
         (long_literal.as_str(), long_literal.as_str()),
     ] {
@@ -335,7 +336,7 @@ fn test_time_format() {
     assert_eq!(result, good_next());
 }
 
-// time_format with an invalid chrono specifier returns ApiError (does not panic).
+// The DSL rejects %Q even though Jiff can render it as a timezone identifier.
 #[test]
 fn test_time_format_invalid_specifier_returns_api_error() {
     let session = MockPluginSession::new();
@@ -893,13 +894,13 @@ fn test_hmac_sha256_verify() {
     assert_eq!(result, good_next());
 }
 
-// time_format(0, "") — empty format string; chrono DelayedFormat::fmt returns Ok("") → Value::Str("").
+// time_format(0, "") returns an empty string.
 #[test]
 fn test_time_format_empty_format_returns_empty() {
     assert_sets_request_header(r#"req.set_header("X-Out", time_format(0, ""))"#, "X-Out", "");
 }
 
-// time_format(0, "%") — trailing % with no specifier; chrono returns Err → ApiError{function:"time_format"}.
+// time_format(0, "%") returns ApiError for the incomplete specifier.
 #[test]
 fn test_time_format_trailing_percent_returns_api_error() {
     let session = MockPluginSession::new();
@@ -914,7 +915,7 @@ fn test_time_format_trailing_percent_returns_api_error() {
     );
 }
 
-// time_format(i64::MAX, "%Y") — timestamp out of chrono's representable range → Value::Nil.
+// time_format(i64::MAX, "%Y") returns nil for an unrepresentable timestamp.
 #[test]
 fn test_time_format_out_of_range_timestamp_returns_nil() {
     assert_sets_request_header(

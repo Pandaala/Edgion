@@ -27,7 +27,6 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
 use k8s_openapi::api::core::v1::Secret;
 use k8s_openapi::ByteString;
 use kube::api::{Api, Patch, PatchParams};
@@ -52,7 +51,9 @@ use crate::conf_mgr::sync_runtime::resource_processor::handlers::route_utils::{
 };
 use crate::conf_mgr::sync_runtime::resource_processor::status_ownership::acme_is_owned;
 use crate::conf_mgr::{ControllerRuntime, LeaderFence, LeaderFenceValidation, LeaderHandle};
-use edgion_common::time::{format_rfc3339, now_rfc3339, parse_rfc3339_deadline};
+use edgion_common::time::{
+    format_epoch_seconds, format_rfc3339, now_rfc3339, parse_rfc3339_deadline, parse_rfc3339_system_time,
+};
 use edgion_resources::constants::{annotations::edgion::ACME_RESOURCE_UID, labels::managed_by};
 use edgion_resources::duration::parse_duration;
 use edgion_resources::resources::common::RouteListenerAttachment;
@@ -435,7 +436,8 @@ impl ResourceSchedule {
 
 struct AttemptPlan {
     attempt: AcmeAttempt,
-    renewal_expiry: Option<DateTime<Utc>>,
+    // Keep the full X.509 range, including 9999-12-31, beyond Jiff Timestamp::MAX.
+    renewal_expiry: Option<SystemTime>,
     attempts_used: u32,
 }
 
@@ -451,7 +453,7 @@ impl AttemptPlan {
             return (self.attempts_used < MAX_INITIAL_ATTEMPTS).then_some(delay);
         };
         // Leave time for another try before expiry. Once expired, resume normal capped backoff.
-        let remaining = (expiry - Utc::now()).to_std().ok();
+        let remaining = expiry.duration_since(SystemTime::now()).ok();
         let delay = remaining.map_or(delay, |left| delay.min(left / 2));
         Some(delay.clamp(MIN_RENEWAL_DELAY, MAX_RENEWAL_DELAY))
     }
@@ -759,7 +761,7 @@ async fn check_resource(
     }
     let expiry = status
         .and_then(|status| status.certificate_not_after.as_deref())
-        .and_then(|value| value.parse::<DateTime<Utc>>().ok());
+        .and_then(parse_rfc3339_system_time);
     if let (AcmeCertPhase::Ready, Some(status), Some(expiry)) = (phase, status, expiry) {
         let renew_at = renewal_time(
             &attempt.acme,
@@ -767,7 +769,7 @@ async fn check_resource(
             status.last_renewal_time.as_deref(),
             expiry,
         );
-        let now = Utc::now();
+        let now = SystemTime::now();
         if renew_at > now {
             return CheckOutcome::Wait(renewal_delay(&attempt.acme, renew_at, now), TriggerKind::Renewal);
         }
@@ -844,38 +846,40 @@ fn renewal_time(
     acme: &EdgionAcme,
     not_before: Option<&str>,
     published: Option<&str>,
-    expiry: DateTime<Utc>,
-) -> DateTime<Utc> {
-    let valid_start = |value: &str| value.parse::<DateTime<Utc>>().ok().filter(|start| *start < expiry);
+    expiry: SystemTime,
+) -> SystemTime {
+    let valid_start = |value: &str| parse_rfc3339_system_time(value).filter(|start| *start < expiry);
     let published = published.and_then(valid_start);
     let Some(start) = not_before.and_then(valid_start).or(published) else {
         // No usable lifetime evidence. Recover by renewing once.
-        return DateTime::<Utc>::MIN_UTC;
+        return UNIX_EPOCH;
     };
-    let lifetime = expiry - start;
+    let lifetime = expiry.duration_since(start).unwrap_or_default();
+    let usable = expiry
+        .duration_since(published.unwrap_or(start).max(start))
+        .unwrap_or_default();
     let floor = acme
         .spec
         .renewal
         .renew_before
         .as_deref()
         .map(|value| spec_duration_or(value, "renewBefore", Duration::ZERO))
-        .and_then(|value| chrono::Duration::from_std(value).ok())
-        .filter(|lead| *lead < lifetime && published.is_none_or(|time| *lead < expiry - time))
+        .filter(|lead| *lead < usable)
         .unwrap_or_default();
     // A backdated certificate may already be inside its normal window at publication.
     // Use a fixed fraction of the usable lifetime in that case to avoid an immediate loop.
-    let default_lead = match published {
-        Some(time) if expiry - time <= lifetime / 3 => (expiry - time) / 3,
-        _ => lifetime / 3,
+    let default_lead = if usable <= lifetime / 3 {
+        usable / 3
+    } else {
+        lifetime / 3
     };
     // A minimum just below the usable span could otherwise cause a new order
     // every few seconds. Anchor the guard to publication, never to a recheck.
-    let usable = (expiry - published.unwrap_or(start)).min(lifetime);
-    let minimum_use = chrono::Duration::days(1).min(usable / 3);
+    let minimum_use = Duration::from_secs(86_400).min(usable / 3);
     expiry - default_lead.max(floor).min(usable - minimum_use)
 }
 
-fn renewal_delay(acme: &EdgionAcme, renew_at: DateTime<Utc>, now: DateTime<Utc>) -> Duration {
+fn renewal_delay(acme: &EdgionAcme, renew_at: SystemTime, now: SystemTime) -> Duration {
     let interval = spec_duration_or(
         &acme.spec.renewal.check_interval,
         "checkInterval",
@@ -888,7 +892,7 @@ fn renewal_delay(acme: &EdgionAcme, renew_at: DateTime<Utc>, now: DateTime<Utc>)
     };
     // Only valid certificates reach the success path. If checkpoint cleanup
     // crossed the renewal time, recheck immediately even for a short-lived leaf.
-    interval.min((renew_at - now).to_std().unwrap_or_default())
+    interval.min(renew_at.duration_since(now).unwrap_or_default())
 }
 
 async fn run_attempt(plan: &AttemptPlan) -> AttemptOutcome {
@@ -982,7 +986,7 @@ async fn finish_issued_attempt(
             }
         }
     }
-    let renewal_delay = renewal_delay(&attempt.acme, renew_at, Utc::now());
+    let renewal_delay = renewal_delay(&attempt.acme, renew_at, SystemTime::now());
     tracing::info!(component = "acme_service", key = %attempt.key(), "ACME flow completed successfully");
     Ok(AttemptOutcome::Success(renewal_delay))
 }
@@ -1352,7 +1356,7 @@ async fn publish_certificate(
     attempt: &AcmeAttempt,
     cert_result: &AcmeCertificateResult,
     account_uri: &str,
-) -> Result<DateTime<Utc>> {
+) -> Result<SystemTime> {
     let acme = &attempt.acme;
     let namespace = acme.metadata.namespace.as_deref().unwrap_or("default");
     let name = acme.metadata.name.as_deref().context("EdgionAcme has no name")?;
@@ -1368,8 +1372,8 @@ async fn publish_certificate(
     let expiry = cert_info
         .not_after
         .as_deref()
-        .and_then(|value| value.parse::<DateTime<Utc>>().ok())
-        .filter(|expiry| *expiry > Utc::now())
+        .and_then(parse_rfc3339_system_time)
+        .filter(|expiry| *expiry > SystemTime::now())
         .ok_or(UnusableCertificate)?;
 
     // 4. Store certificate in K8s Secret
@@ -1859,7 +1863,7 @@ async fn create_or_update_cert_secret(
     client: &Client,
     attempt: &AcmeAttempt,
     cert: &AcmeCertificateResult,
-    expiry: DateTime<Utc>,
+    expiry: SystemTime,
 ) -> Result<()> {
     let refs = AcmeRefs::from_acme(&attempt.acme);
     let outputs = refs.outputs()?;
@@ -1909,7 +1913,7 @@ async fn create_or_update_cert_secret(
     }
 
     // The Secret read and authority check can outlast the certificate.
-    if expiry <= Utc::now() {
+    if expiry <= SystemTime::now() {
         return Err(UnusableCertificate.into());
     }
 
@@ -2076,11 +2080,10 @@ fn parse_cert_info(pem: &str) -> CertInfo {
     let Ok(cert) = pem_obj.parse_x509() else {
         return CertInfo::default();
     };
-    let timestamp = |seconds| DateTime::<Utc>::from_timestamp(seconds, 0).map(|dt| format_rfc3339(dt.into()));
     CertInfo {
         serial: Some(cert.serial.to_str_radix(16)),
-        not_before: timestamp(cert.validity().not_before.timestamp()),
-        not_after: timestamp(cert.validity().not_after.timestamp()),
+        not_before: format_epoch_seconds(cert.validity().not_before.timestamp()),
+        not_after: format_epoch_seconds(cert.validity().not_after.timestamp()),
     }
 }
 

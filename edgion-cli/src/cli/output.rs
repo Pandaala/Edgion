@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use tabled::{settings::Style, Table, Tabled};
@@ -12,12 +12,11 @@ use tabled::{settings::Style, Table, Tabled};
 ///   [60m, 24h)  -> `Nh`
 ///   [24h, ..)   -> `Nd`
 ///   None / negative duration / parse failure -> `<unknown>`
-pub fn format_age(creation: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+pub fn format_age(creation: Option<Timestamp>, now: Timestamp) -> String {
     let Some(ts) = creation else {
         return "<unknown>".to_string();
     };
-    let dur = now.signed_duration_since(ts);
-    let secs = dur.num_seconds();
+    let secs = now.duration_since(ts).as_secs();
     if secs < 0 {
         return "<unknown>".to_string();
     }
@@ -120,7 +119,7 @@ pub fn print_resource_list(data: &Value, format: OutputFormat) -> Result<()> {
                 println!("No resources found.");
                 return Ok(());
             }
-            let now = Utc::now();
+            let now = Timestamp::now();
             let rows: Vec<ResourceRow> = items
                 .iter()
                 .map(|item| ResourceRow {
@@ -143,7 +142,7 @@ pub fn print_resource_list(data: &Value, format: OutputFormat) -> Result<()> {
                 println!("No resources found.");
                 return Ok(());
             }
-            let now = Utc::now();
+            let now = Timestamp::now();
             let rows: Vec<ResourceRowWide> = items
                 .iter()
                 .map(|item| ResourceRowWide {
@@ -216,7 +215,7 @@ pub fn print_resource_list_page_streaming(data: &Value, format: OutputFormat, su
     }
     match format {
         OutputFormat::Table => {
-            let now = Utc::now();
+            let now = Timestamp::now();
             let rows: Vec<ResourceRow> = items
                 .iter()
                 .map(|item| ResourceRow {
@@ -242,7 +241,7 @@ pub fn print_resource_list_page_streaming(data: &Value, format: OutputFormat, su
             }
         }
         OutputFormat::Wide => {
-            let now = Utc::now();
+            let now = Timestamp::now();
             let rows: Vec<ResourceRowWide> = items
                 .iter()
                 .map(|item| ResourceRowWide {
@@ -327,14 +326,12 @@ fn extract_kind(resource: &Value) -> Option<String> {
 }
 
 /// Extract `metadata.creationTimestamp` (RFC3339) from a resource JSON Value.
-fn extract_creation_timestamp(resource: &Value) -> Option<DateTime<Utc>> {
+fn extract_creation_timestamp(resource: &Value) -> Option<Timestamp> {
     let ts_str = resource
         .get("metadata")
         .and_then(|m| m.get("creationTimestamp"))
         .and_then(|t| t.as_str())?;
-    DateTime::parse_from_rfc3339(ts_str)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
+    edgion_resources::timestamp::parse_rfc3339(ts_str).ok()
 }
 
 fn display_labels(resource: &Value) -> String {

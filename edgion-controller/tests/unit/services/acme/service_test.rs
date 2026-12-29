@@ -761,9 +761,9 @@ async fn renewal_survives_fifth_failure_and_respects_checkpoint_on_restart() {
     assert!(
         matches!(run_attempt(&plan).await, AttemptOutcome::Failed(Some(delay)) if delay == Duration::from_secs(76800))
     );
-    plan.renewal_expiry = Some(Utc::now() + chrono::Duration::hours(2));
+    plan.renewal_expiry = Some(SystemTime::now() + Duration::from_secs(2 * 3600));
     assert!(matches!(plan.retry_delay(), Some(delay) if (3590..=3600).contains(&delay.as_secs())));
-    plan.renewal_expiry = Some(Utc::now() + chrono::Duration::minutes(1));
+    plan.renewal_expiry = Some(SystemTime::now() + Duration::from_secs(60));
     assert_eq!(plan.retry_delay(), Some(MIN_RENEWAL_DELAY));
     plan.renewal_expiry = None;
     assert_eq!(plan.retry_delay(), None);
@@ -1665,7 +1665,7 @@ fn test_parse_resource_key_no_namespace() {
 fn renewal_uses_actual_lifetime_and_optional_minimum() {
     let mut acme = test_acme();
     let start = "2026-01-01T00:00:00Z";
-    let issued = start.parse::<DateTime<Utc>>().unwrap();
+    let issued = parse_rfc3339_system_time(start).unwrap();
     for (days, floor, lead_days) in [
         (90, None, 30),
         (6, None, 2),
@@ -1675,9 +1675,9 @@ fn renewal_uses_actual_lifetime_and_optional_minimum() {
         (6, Some("336h"), 2),
     ] {
         acme.spec.renewal.renew_before = floor.map(str::to_owned);
-        let expiry = issued + chrono::Duration::days(days);
+        let expiry = issued + Duration::from_secs(86_400 * days);
         let at = renewal_time(&acme, Some(start), Some(start), expiry);
-        assert_eq!(at, expiry - chrono::Duration::days(lead_days));
+        assert_eq!(at, expiry - Duration::from_secs(86_400 * lead_days));
         assert_eq!(renewal_delay(&acme, at, issued), Duration::from_secs(86400));
     }
 }
@@ -1686,13 +1686,13 @@ fn renewal_uses_actual_lifetime_and_optional_minimum() {
 fn renewal_minimum_cannot_force_repeated_orders_just_after_publication() {
     let mut acme = test_acme();
     let start = "2026-01-01T00:00:00Z";
-    let issued = start.parse::<DateTime<Utc>>().unwrap();
+    let issued = parse_rfc3339_system_time(start).unwrap();
     for (hours, floor, wait_hours) in [(721, "720h", 24), (144, "143h59m", 24), (6, "5h59m", 2)] {
         acme.spec.renewal.renew_before = Some(floor.into());
-        let expiry = issued + chrono::Duration::hours(hours);
+        let expiry = issued + Duration::from_secs(3600 * hours);
         assert_eq!(
             renewal_time(&acme, Some(start), Some(start), expiry),
-            issued + chrono::Duration::hours(wait_hours)
+            issued + Duration::from_secs(3600 * wait_hours)
         );
     }
 }
@@ -1701,18 +1701,18 @@ fn renewal_minimum_cannot_force_repeated_orders_just_after_publication() {
 fn short_certificate_deadline_survives_rechecks_and_delayed_publication() {
     let acme = test_acme();
     let start = "2026-01-01T00:00:00Z";
-    let issued = start.parse::<DateTime<Utc>>().unwrap();
-    let expiry = issued + chrono::Duration::hours(6);
+    let issued = parse_rfc3339_system_time(start).unwrap();
+    let expiry = issued + Duration::from_secs(6 * 3600);
     let at = renewal_time(&acme, Some(start), Some(start), expiry);
     assert_eq!(renewal_delay(&acme, at, issued), Duration::from_secs(14400));
     assert_eq!(
-        renewal_delay(&acme, at, at - chrono::Duration::seconds(1)),
+        renewal_delay(&acme, at, at - Duration::from_secs(1)),
         Duration::from_secs(1)
     );
     assert_eq!(renewal_delay(&acme, at, at), Duration::ZERO);
     // Checkpoint cleanup recovered two minutes before expiry.
     assert_eq!(
-        renewal_delay(&acme, at, expiry - chrono::Duration::minutes(2)),
+        renewal_delay(&acme, at, expiry - Duration::from_secs(120)),
         Duration::ZERO
     );
     assert_eq!(renewal_delay(&acme, at, expiry), Duration::ZERO);
@@ -1722,7 +1722,7 @@ fn short_certificate_deadline_survives_rechecks_and_delayed_publication() {
     let late = "2026-01-01T05:00:00Z";
     assert_eq!(
         renewal_time(&acme, Some(start), Some(late), expiry),
-        expiry - chrono::Duration::minutes(20)
+        expiry - Duration::from_secs(20 * 60)
     );
 }
 
@@ -1730,13 +1730,13 @@ fn short_certificate_deadline_survives_rechecks_and_delayed_publication() {
 fn delayed_publication_still_honors_a_usable_minimum() {
     let mut acme = test_acme();
     let start = "2026-01-01T00:00:00Z";
-    let expiry = start.parse::<DateTime<Utc>>().unwrap() + chrono::Duration::days(90);
-    let published = (expiry - chrono::Duration::days(21)).to_rfc3339();
+    let expiry = parse_rfc3339_system_time(start).unwrap() + Duration::from_secs(90 * 86_400);
+    let published = format_rfc3339(expiry - Duration::from_secs(21 * 86_400));
     for (floor, expected) in [("336h", 14), ("504h", 7)] {
         acme.spec.renewal.renew_before = Some(floor.into());
         assert_eq!(
             renewal_time(&acme, Some(start), Some(&published), expiry),
-            expiry - chrono::Duration::days(expected)
+            expiry - Duration::from_secs(expected * 86_400)
         );
     }
 }
@@ -1880,26 +1880,29 @@ fn test_parse_cert_info_invalid_pem() {
 fn test_parse_cert_info_valid_self_signed() {
     // Generate a self-signed cert for testing
     let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-    let params = rcgen::CertificateParams::new(vec!["test.example.com".to_string()]).unwrap();
+    let mut params = rcgen::CertificateParams::new(vec!["test.example.com".to_string()]).unwrap();
     let expected_start = params.not_before.unix_timestamp();
+    // X.509's final four-digit timestamp lies beyond Jiff Timestamp::MAX.
+    params.not_after = ::time::OffsetDateTime::from_unix_timestamp(253_402_300_799).unwrap();
     let cert = params.self_signed(&key_pair).unwrap();
     let pem = cert.pem();
 
     let info = parse_cert_info(&pem);
     assert!(info.serial.is_some(), "Should have serial");
     assert_eq!(
-        info.not_before.unwrap().parse::<DateTime<Utc>>().unwrap().timestamp(),
+        info.not_before.unwrap().parse::<jiff::Timestamp>().unwrap().as_second(),
         expected_start
     );
     assert!(info.not_after.is_some(), "Should have not_after");
 
-    // Verify not_after is valid RFC 3339 (parseable by chrono)
+    // Certificate validity is persisted in the canonical UTC seconds shape.
     let not_after_str = info.not_after.unwrap();
-    let parsed = chrono::DateTime::parse_from_rfc3339(&not_after_str);
-    assert!(
-        parsed.is_ok(),
-        "not_after should be valid RFC 3339, got: {}",
-        not_after_str
+    assert_eq!(not_after_str, "9999-12-31T23:59:59Z");
+    let expiry = parse_rfc3339_system_time(&not_after_str).unwrap();
+    assert_eq!(expiry, UNIX_EPOCH + Duration::from_secs(253_402_300_799));
+    assert_eq!(
+        renewal_time(&test_acme(), Some("9999-12-31T17:59:59Z"), None, expiry),
+        expiry - Duration::from_secs(2 * 3600)
     );
 }
 

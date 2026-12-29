@@ -41,7 +41,7 @@ impl UdpLogEntry {
         let session_duration_ms = Instant::now().saturating_duration_since(session_start).as_millis() as u64;
 
         Self {
-            ts: chrono::Utc::now().timestamp_millis(),
+            ts: edgion_common::time::now_epoch_millis(),
             listener_port,
             direct_peer_ip,
             direct_peer_port,
@@ -58,7 +58,7 @@ impl UdpLogEntry {
     /// Create a failure log entry for packets that couldn't establish a session.
     pub fn failure(listener_port: u16, direct_peer_ip: String, direct_peer_port: u16, status: &'static str) -> Self {
         Self {
-            ts: chrono::Utc::now().timestamp_millis(),
+            ts: edgion_common::time::now_epoch_millis(),
             listener_port,
             direct_peer_ip,
             direct_peer_port,

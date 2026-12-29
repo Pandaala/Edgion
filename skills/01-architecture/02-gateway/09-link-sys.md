@@ -36,7 +36,7 @@ independent of bulk receipt configuration and is not a total heap budget.
 The resources-owned UTC date-pattern validator is shared by Controller LinkSys
 validation and `EsCandidate::from_prepared`. Candidate admission runs before
 fingerprint/resourceVersion reuse, construction and background task startup.
-It tests actual formatting through Chrono's fallible `write_to`, not only parsing.
+It exercises the same fallible Jiff-backed `write_utc` formatter as bulk flush.
 Default, empty, literal and escaped-percent patterns retain their meaning.
 
 At bulk flush time, `EsBulkConfig::current_index_name` writes directly into the

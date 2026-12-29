@@ -129,7 +129,7 @@ Gateway uses resource names within its existing target buckets. Identity and
 namespace normalization are unchanged.
 
 Every parse overwrites `spec.preparedPrecedence` from source metadata. Its optional
-`creationTimestamp` uses chrono serde, preserving fractions and the accepted date
+`creationTimestamp` uses Jiff serde, preserving fractions and the accepted date
 range across conf-sync even though Kubernetes metadata Time serializes seconds.
 An empty prepared object denotes a legitimately absent source timestamp; absent
 preparation is invalid on Gateway and preserves invalid exact/whole occupancy.

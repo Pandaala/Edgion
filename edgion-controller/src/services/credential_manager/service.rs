@@ -5,9 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::{DateTime, Utc};
 use edgion_common::link_sys_core::outbound_tls::PreparedLinkSysTls;
-use edgion_common::time::format_rfc3339;
+use edgion_common::time::{format_rfc3339, parse_rfc3339_system_time};
 use futures::future::BoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
 use k8s_openapi::api::core::v1::Secret;
@@ -1207,11 +1206,6 @@ fn recover_source_state(
         last_valid_until,
         persist: true,
     }
-}
-
-fn parse_rfc3339_system_time(value: &str) -> Option<SystemTime> {
-    let timestamp = DateTime::parse_from_rfc3339(value).ok()?.with_timezone(&Utc);
-    Some(SystemTime::from(timestamp))
 }
 
 fn recovered_refresh_at(

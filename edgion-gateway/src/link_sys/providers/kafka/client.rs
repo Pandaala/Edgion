@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use anyhow::Result;
 use arc_swap::ArcSwapOption;
-use chrono::Utc;
 use dashmap::DashMap;
 use rskafka::client::partition::UnknownTopicHandling;
 use rskafka::client::producer::aggregator::RecordAggregator;
@@ -423,7 +422,8 @@ impl KafkaLinkClient {
                 key: None,
                 value: Some(data.into_bytes()),
                 headers: BTreeMap::new(),
-                timestamp: Utc::now(),
+                // rskafka 0.6 requires its own UTC type at this boundary.
+                timestamp: std::time::SystemTime::now().into(),
             };
             let result = tokio::time::timeout(KAFKA_PRODUCE_TIMEOUT, producer.produce(record)).await;
             drop(reservation);

@@ -1,4 +1,3 @@
-use chrono::Utc;
 use serde::Serialize;
 
 use crate::observe::access_log::get_access_logger;
@@ -41,7 +40,7 @@ pub fn new_entry(
 ) -> MirrorLogEntry {
     MirrorLogEntry {
         entry_type: "mirror",
-        timestamp: Utc::now().timestamp_millis(),
+        timestamp: edgion_common::time::now_epoch_millis(),
         trace_id,
         target,
         status,

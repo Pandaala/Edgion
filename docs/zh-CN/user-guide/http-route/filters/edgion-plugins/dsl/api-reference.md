@@ -1467,15 +1467,15 @@ if request_ts == nil or ts - request_ts > 300 {
 
 **签名**：`time_format(timestamp, format)` → `Str`
 
-将 Unix 时间戳格式化为字符串。格式字符串使用 `chrono` 库的格式规范（类似 C 语言 `strftime`）。若时间戳无效，返回 `nil`。
+使用 `strftime` 格式指令将 Unix 秒数转换为 UTC 字符串。时间戳为空或超出 Jiff 的 `Timestamp` 范围时，返回 `nil`。
 
 **参数**：
 - `timestamp`（Int）— Unix 时间戳（秒）
-- `format`（Str）— chrono 格式字符串，例如 `"%Y-%m-%dT%H:%M:%SZ"`
+- `format`（Str）— UTC 格式字符串，例如 `"%Y-%m-%dT%H:%M:%SZ"`
 
 **返回值**：格式化后的时间字符串
 
-**限制**：格式字符串最大长度为 256 字节；超出时触发运行时错误。无效的格式说明符（例如未知的 `%X`）同样会触发运行时错误，而不是返回字符串。
+**限制**：格式字符串超过 256 字节或使用不支持的指令（例如 `%Q`）时，会触发运行时错误。`%Z` 输出 `UTC`，`%z` 输出 `+0000`，`%%` 输出百分号。
 
 **常用格式字符**：
 - `%Y` — 4 位年份

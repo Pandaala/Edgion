@@ -236,7 +236,7 @@ fn inventory(
     });
     let end = query.offset() + query.limit();
     let next_offset = (end < rows.len()).then_some(end);
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let items = rows
         .into_iter()
         .skip(query.offset())

@@ -51,7 +51,7 @@ before applying a decision to current code.
 - [DSL Redis client lookup borrows the LinkSys key](regression-guards/redis-client-lookup-borrows-link-key.md)
 - [DSL Redis error results are bounded and redact dependency detail](regression-guards/redis-error-results-bounded-and-redacted.md)
 
-- [Chrono `Display::to_string()` Panic on Bad Format — FIXED, PIN-IN-PLACE](regression-guards/chrono-display-panic.md)
+- [Fallible UTC formatting in DSL builtins](regression-guards/chrono-display-panic.md)
 - [DSL regex constants: DFA size_limit / dfa_size_limit are capped at 1MB](regression-guards/dfa-size-limit.md)
 - [DSL and AI Guard regex replacement output is bounded during construction](regression-guards/bounded-regex-replacement.md)
 - [DSL `break` preserves the VM loop-counter stack](regression-guards/break-preserves-loop-counter-stack.md)

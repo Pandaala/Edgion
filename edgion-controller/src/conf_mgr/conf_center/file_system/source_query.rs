@@ -399,7 +399,7 @@ impl FileSystemStorage {
         let scan = self.scan_source(kind, namespace, None).await?;
         Ok(SourceCount {
             total: scan.total,
-            observed_at: chrono::Utc::now(),
+            observed_at: jiff::Timestamp::now(),
             consistency: CountConsistency::ObservedScan,
         })
     }

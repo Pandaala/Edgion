@@ -200,9 +200,10 @@ mimalloc = { version = "0.1", default-features = false }
 # Utilities
 bytes = "1.11.1"
 zstd = { version = "0.14.3", default-features = false }
-chrono = { version = "0.4", features = ["serde"] }
-chrono-tz = "0.10"
-croner = "4.0.2"
+jiff = { version = "0.2.39", default-features = false, features = ["std", "serde", "perf-inline"] }
+croner = { version = "4.0.2", default-features = false, features = ["jiff"] }
+# Only rskafka 0.6's Record timestamp still needs this external type.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 time = { version = "0.3", features = ["std"] }
 uuid = { version = "1.19", features = ["v4", "v7"] }
 parking_lot = "0.12"

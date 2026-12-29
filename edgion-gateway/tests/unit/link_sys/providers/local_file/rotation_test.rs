@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn local_archive_names_use_the_same_calendar_fields_as_rotation_keys() {
+    let base = Path::new("access.log");
+    for (strategy, width) in [(RotationStrategy::Daily, 10), (RotationStrategy::Hourly, 13)] {
+        let before = get_rotation_key(&strategy);
+        let path = get_rotated_path(base, &strategy);
+        let after = get_rotation_key(&strategy);
+        let suffix = archive_suffix(path.to_str().unwrap(), "access", "log").unwrap();
+        assert_eq!(suffix.len(), width);
+        assert!(is_time_suffix(suffix));
+        assert!(suffix == before || suffix == after);
+    }
+}
+
+#[test]
 fn retention_only_counts_generated_archive_names() {
     for name in ["fallback", "fallback.log"] {
         for (older, newer) in [

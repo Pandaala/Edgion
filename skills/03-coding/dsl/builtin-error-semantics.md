@@ -48,7 +48,7 @@ design note before altering the observable contract.
 | `url_decode(s)` | `%` without two following ASCII hex bytes | `%` remains literal; subsequent bytes are processed normally | `test_url_decode_invalid_percent_preserves_literal` covers `%ZZ` |
 | `url_decode(s)` | trailing `%` or `%X` (length < 3 tail) | same scanner rule: `%` and `%Z` remain unchanged; `%+` becomes `% ` | `test_url_decode_single_percent_preserves_literal`, `test_url_decode_percent_one_char_preserves_literal` cover `%` and `%Z` |
 | `ip_in_cidr(ip, cidr)` | malformed `cidr` (no `/`, bad prefix, bad ip) | `false` | `test_ip_in_cidr_invalid_cidr_returns_false` |
-| `time_format(ts, fmt)` | timestamp out of chrono's range | `nil` | `test_time_format_out_of_range_timestamp_returns_nil` |
+| `time_format(ts, fmt)` | timestamp outside the Jiff timestamp range | `nil` | `test_time_format_out_of_range_timestamp_returns_nil` |
 
 **Design intent**: these builtins are used in pipelining patterns like `if to_int(req.header("X-Limit")) > 100 { deny }` or `let parts = split(url_decode("a%2Fb"), "/")`. A surprise `ApiError` mid-pipeline would deny every malformed request even when the script's logic could have handled the fallback gracefully (e.g. compared `to_int(x)` to nil). The silent-fallback shape preserves operator-level error handling at the script level.
 
@@ -68,7 +68,7 @@ fixtures rather than every malformed-token combination.
 | `req.set_uri` / `req.set_host` / `req.set_method` | session returns `Err` | `"req.set_uri"` / `"req.set_host"` / `"req.set_method"` |
 | `resp.set_header` / `resp.append_header` / `resp.remove_header` | session returns `Err` | `"resp.set_header"` / `"resp.append_header"` / `"resp.remove_header"` |
 | `resp.set_status` | final status code outside `200..=599`, or session returns `Err` | `"resp.set_status"` |
-| `time_format` | format string exceeds 256 bytes, or contains an invalid chrono specifier | `"time_format"` |
+| `time_format` | format string exceeds 256 bytes, or contains an invalid UTC directive such as `%Q` | `"time_format"` |
 | `ctx.set` / `ctx.remove` | host returns `Err` | `"ctx.set"` / `"ctx.remove"` |
 
 Size-limit errors are their own runtime variants (`StringTooLong`, `ListTooLong`, and
@@ -107,7 +107,7 @@ When implementing a new builtin that can fail:
 1. **Does the script author have a way to validate input before calling?** If yes, lean toward `ApiError` (failure is genuinely exceptional). If no, lean toward silent fallback (failure is a normal data condition).
 2. **Is the failure deterministic from script-visible state?** Bad regex literal → compile error (handled). Bad runtime string → silent fallback. Host I/O failure → `ApiError`.
 3. **Will a chained `if x == nil` / `if x == false` idiom let the script handle it gracefully?** If yes, silent fallback. If no (e.g. `set_header` has no useful Value return), `ApiError`.
-4. **Will `Display::to_string()` ever be called on user data?** If yes, see [chrono-display-panic](../../04-review/dsl/regression-guards/chrono-display-panic.md) — use a fallible writer (`write!` for `Display`, or Chrono's direct `write_to`) to surface formatting `Err` as `ApiError`, do not let it panic.
+4. **Will `Display::to_string()` ever be called on user data?** If yes, see [fallible UTC formatting](../../04-review/dsl/regression-guards/chrono-display-panic.md). Use a fallible writer (`write!` for `Display`, or `edgion_resources::utc_format::write_utc` for script time patterns) to surface formatting errors as `ApiError`.
 5. **Does it access opaque request-body storage?** Keep normal data outcomes
    (`nil` / `false`) script-visible, but map storage, scan-budget, byte-range,
    and transactional mutation failures to `BodyAccess`.

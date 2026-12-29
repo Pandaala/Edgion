@@ -475,9 +475,7 @@ impl ResolvedRefsError {
 // Condition helpers
 // ============================================================================
 
-// `now_rfc3339()` (the canonical operator-/K8s-facing timestamp shape) now lives in
-// `edgion_common::time` so control-plane code outside this module can reuse it
-// without inlining a bare `Utc::now().to_rfc3339()`. Imported at the top of the file.
+// Use the shared `now_rfc3339()` for UTC second precision on all status conditions.
 
 /// Create a condition with True status
 pub fn condition_true(

@@ -417,7 +417,7 @@ impl KubernetesStorage {
                 }
                 return Ok(SourceCount {
                     total,
-                    observed_at: chrono::Utc::now(),
+                    observed_at: jiff::Timestamp::now(),
                     consistency: if scopes.namespaces.len() > 1 {
                         CountConsistency::ObservedScan
                     } else {

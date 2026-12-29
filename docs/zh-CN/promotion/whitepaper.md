@@ -404,7 +404,7 @@ Edgion 将每条请求的完整生命周期压缩为一行 JSON 日志。`Access
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `ts` | i64 | 毫秒级 UTC 时间戳（`chrono::Utc::now().timestamp_millis()`） |
+| `ts` | i64 | 毫秒级 UTC 时间戳 |
 | `request_info` | RequestInfo | 请求元数据：method、path、status、client IP、协议、X-Trace-Id 等 |
 | `match_info` | MatchInfoChain | 路由匹配结果，按根 → 叶排序的数组（普通路由一个元素，委派路由每层一个元素）；HTTP 与 gRPC 形态相同 |
 | `diagnostics` | `[{kind, code}]` | 按发生顺序记录的请求诊断，包括已恢复故障和重要信息 |

@@ -274,7 +274,7 @@ impl<'a> AccessLogEntry<'a> {
         let geo = GeoLogBlock::from_slots(remote_geo, direct_peer_geo);
 
         Self {
-            timestamp: chrono::Utc::now().timestamp_millis(),
+            timestamp: edgion_common::time::now_epoch_millis(),
             request_info: &ctx.request_info,
             request_uri,
             match_info,
@@ -298,7 +298,7 @@ impl<'a> AccessLogEntry<'a> {
     }
 
     pub fn to_json(&self) -> String {
-        serde_json::to_string(self).unwrap_or_else(|_| access_log_fallback(chrono::Utc::now().timestamp_millis()))
+        serde_json::to_string(self).unwrap_or_else(|_| access_log_fallback(edgion_common::time::now_epoch_millis()))
     }
 }
 

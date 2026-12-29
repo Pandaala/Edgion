@@ -233,7 +233,22 @@ fn cron_helpers() {
     // Feb 30 never fires
     assert!(max_cron_gap("0 3 30 2 *", "UTC").unwrap().is_none());
     // bad tz
-    assert!(last_firing("0 3 * * *", "Not/AZone", now).is_err());
+    for tz in ["Not/AZone", "Etc/Unknown", "Factory", "europe/stockholm", "utc"] {
+        assert!(last_firing("0 3 * * *", tz, now).is_err(), "{tz}");
+    }
+}
+
+#[test]
+fn cron_gap_includes_day_366_and_measures_elapsed_time_across_dst() {
+    let start = datetime!(2025-02-28 00:00 UTC);
+    let annual = |schedule| max_cron_gap_from(schedule, "UTC", start).unwrap().unwrap().as_secs();
+    // March 1, 2026 at midnight is exactly 366 days away.
+    assert_eq!(annual("0 0 1 3 *"), 365 * 86_400);
+    assert_eq!(annual("1 0 1 3 *"), 60);
+    let daily = max_cron_gap_from("0 4 * * *", "Europe/Stockholm", start)
+        .unwrap()
+        .unwrap();
+    assert_eq!(daily.as_secs(), 25 * 3600);
 }
 
 #[test]
@@ -274,9 +289,12 @@ fn cron_autumn_overlap_wildcard_keeps_real_time_order() {
     let cron = parse_cron("* * * * *").unwrap();
     let timezone = resolve_tz("Europe/Stockholm").unwrap();
     // The local clock moves back from 02:59 CEST to 02:00 CET.
-    let cursor = odt_to_chrono(datetime!(2025-10-26 00:59 UTC), timezone);
+    let cursor = scheduled_time(datetime!(2025-10-26 00:59 UTC), timezone).unwrap();
     let next = cron.find_next_occurrence(&cursor, false).unwrap();
-    assert_eq!(chrono_to_odt(&next), datetime!(2025-10-26 01:00 UTC));
+    assert_eq!(
+        next.timestamp().as_second(),
+        datetime!(2025-10-26 01:00 UTC).unix_timestamp()
+    );
     let now = datetime!(2025-10-26 01:30 UTC);
     assert_eq!(last_firing("* * * * *", "Europe/Stockholm", now).unwrap(), Some(now));
 }

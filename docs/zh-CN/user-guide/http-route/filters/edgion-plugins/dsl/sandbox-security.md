@@ -268,7 +268,7 @@ DSL 插件可以在两个阶段运行，不同阶段的可用 API 有所不同�
 | `req.body.read` | 范围必须非负；请求的原始字节数和输出分别受 `maxStringLen` 限制 | 透明读取内存或磁盘缓存的请求体 |
 | `req.body.matches` / 其他请求体扫描 | 总扫描字节数受 `maxBodyScanPasses × 请求体物理上限` 限制 | 防止重复完整扫描请求体 |
 | 请求体修改方法 | 结果受请求体物理上限和 4,096 个修改片段限制 | 修改具有事务性，且仅允许在请求阶段 |
-| `time_format` | 格式字符串最大 256 字符 | 防止格式字符串过长导致的资源消耗 |
+| `time_format` | 格式字符串最大 256 字节 | 防止格式字符串过长导致的资源消耗 |
 | `regex_find` / `regex_replace` | 模式最大 1,024 字节 | 防止 ReDoS |
 | `req.header_names` / `resp.header_names` | 最多返回 256 个头名称 | 防止大量请求头导致的内存问题 |
 | `resp.set_status` | 最终状态码范围 200–599 | 超出范围时返回 `ApiError` |

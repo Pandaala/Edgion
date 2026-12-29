@@ -28,7 +28,7 @@ default = ["allocator-jemalloc", "boringssl", "full"]
 # from the binary; configuration that needs a compiled-out subsystem fails
 # explicitly instead of being ignored.
 full = ["kafka", "otlp", "geoip", "wasm"]
-kafka = ["dep:rskafka"]
+kafka = ["dep:rskafka", "dep:chrono"]
 otlp = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp"]
 geoip = ["dep:maxminddb", "dep:memmap2"]
 wasm = ["dep:wasmtime", "dep:edgion-wasm"]
@@ -116,7 +116,8 @@ axum.workspace = true
 bytes.workspace = true
 base64.workspace = true
 flate2.workspace = true
-chrono.workspace = true
+jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo", "tzdb-bundle-always"] }
+chrono = { workspace = true, optional = true }
 parking_lot.workspace = true
 uuid.workspace = true
 arc-swap.workspace = true

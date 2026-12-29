@@ -126,7 +126,7 @@ fn check_and_report_exports_not_after_gauge_with_side_label() {
         check_and_report(
             sides::SERVER,
             &CertSource::Pem(pem),
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
             &mut state,
         );
     });
@@ -181,7 +181,7 @@ fn check_and_report_resets_consecutive_failures_after_a_success() {
         check_and_report(
             sides::CLIENT,
             &CertSource::Pem(test_cert_pem()),
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
             &mut state,
         );
     });

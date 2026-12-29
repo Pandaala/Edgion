@@ -607,7 +607,7 @@ async fn hmac_body_all_of_matches_signed_request() {
 
     const SECRET: &[u8] = b"alice-super-secret-key";
     let body = b"{\"n\":1}";
-    let date = chrono::Utc::now().to_rfc2822();
+    let date = httpdate::fmt_http_date(std::time::SystemTime::now());
     let digest = format!("SHA-256={}", STANDARD.encode(Sha256::digest(body)));
     let signing = format!("date: {date}\ndigest: {digest}");
     let mut mac = Hmac::<Sha256>::new_from_slice(SECRET).unwrap();

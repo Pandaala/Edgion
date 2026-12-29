@@ -401,7 +401,7 @@ Edgion compresses the complete lifecycle of each request into a single line of J
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `ts` | i64 | UTC timestamp in milliseconds (`chrono::Utc::now().timestamp_millis()`) |
+| `ts` | i64 | UTC timestamp in milliseconds |
 | `request_info` | RequestInfo | Request metadata: method, path, status, client IP, protocol, X-Trace-Id, etc. |
 | `match_info` | MatchInfoChain | Route match result as an array ordered root → leaf (one element for an ordinary route, one per level for a delegated route); HTTP and gRPC share the shape |
 | `diagnostics` | `[{kind, code}]` | Ordered request diagnostics, including recovered failures and noteworthy information |

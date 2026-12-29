@@ -1,6 +1,6 @@
 //! File rotation utilities for LocalFileWriter
 
-use chrono::Local;
+use jiff::{civil::Date, Zoned};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 
@@ -13,14 +13,7 @@ use edgion_resources::output::RotationStrategy;
 pub fn get_rotated_path(base_path: &Path, strategy: &RotationStrategy) -> PathBuf {
     match strategy {
         RotationStrategy::Never | RotationStrategy::Size(_) => base_path.to_path_buf(),
-        RotationStrategy::Daily => {
-            let date_suffix = Local::now().format("%Y-%m-%d");
-            append_suffix(base_path, &date_suffix.to_string())
-        }
-        RotationStrategy::Hourly => {
-            let datetime_suffix = Local::now().format("%Y-%m-%d-%H");
-            append_suffix(base_path, &datetime_suffix.to_string())
-        }
+        RotationStrategy::Daily | RotationStrategy::Hourly => append_suffix(base_path, &get_rotation_key(strategy)),
     }
 }
 
@@ -55,7 +48,7 @@ fn size_index(suffix: &str) -> Option<u32> {
 }
 
 fn is_time_suffix(suffix: &str) -> bool {
-    // Chrono accepts unpadded fields. Require the exact spelling emitted by the writer.
+    // Require the exact spelling emitted by the writer.
     let date = match suffix.len() {
         10 => suffix,
         13 => {
@@ -69,7 +62,7 @@ fn is_time_suffix(suffix: &str) -> bool {
         }
         _ => return false,
     };
-    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok_and(|parsed| parsed.to_string() == date)
+    date.parse::<Date>().is_ok_and(|parsed| parsed.to_string() == date)
 }
 
 /// Scan all occupied names, including non-files that would block archive creation.
@@ -118,8 +111,8 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
 pub fn get_rotation_key(strategy: &RotationStrategy) -> String {
     match strategy {
         RotationStrategy::Never | RotationStrategy::Size(_) => String::new(),
-        RotationStrategy::Daily => Local::now().format("%Y-%m-%d").to_string(),
-        RotationStrategy::Hourly => Local::now().format("%Y-%m-%d-%H").to_string(),
+        RotationStrategy::Daily => Zoned::now().strftime("%Y-%m-%d").to_string(),
+        RotationStrategy::Hourly => Zoned::now().strftime("%Y-%m-%d-%H").to_string(),
     }
 }
 

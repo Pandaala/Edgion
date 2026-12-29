@@ -31,7 +31,7 @@ pub(super) async fn inspect(
         let _permit = permit;
         runtime
             .secret_store
-            .certificate_page(&query, chrono::Utc::now().timestamp())
+            .certificate_page(&query, jiff::Timestamp::now().as_second())
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;

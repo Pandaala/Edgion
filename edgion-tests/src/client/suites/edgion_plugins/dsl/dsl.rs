@@ -2346,7 +2346,7 @@ impl DslTestSuite {
     }
 
     // ==================== Scenario 28: time_format ApiError — deny vs ignore ====================
-    // DSL source (both variants): time_format(0, "%Q") triggers ApiError (invalid chrono specifier).
+    // DSL source (both variants): time_format(0, "%Q") triggers ApiError (invalid DSL specifier).
     // deny policy  → gateway returns 500 "DSL execution error".
     // ignore policy → gateway passes request to upstream, which replies 200.
 

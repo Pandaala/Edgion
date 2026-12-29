@@ -1,14 +1,30 @@
 //! Time / timestamp formatting helpers shared across control-plane code.
 
-use chrono::{SecondsFormat, Utc};
-use k8s_openapi::jiff::Timestamp;
+use edgion_resources::timestamp::{fractional_digits, parse_rfc3339_epoch};
+use jiff::{civil, SignedDuration, Timestamp};
 use std::time::{Duration, SystemTime};
 
+const UTC_EPOCH: civil::DateTime = civil::datetime(1970, 1, 1, 0, 0, 0, 0);
+
 /// Convert Kubernetes metadata to epoch milliseconds, flooring before the epoch.
-/// Jiff's millisecond accessor truncates toward zero; route precedence requires
-/// the same floor semantics as Chrono. Jiff's entire millisecond range fits i64.
+/// Jiff's millisecond accessor truncates toward zero, which can change route
+/// precedence. Jiff's entire millisecond range fits i64.
 pub fn kubernetes_timestamp_millis(timestamp: Timestamp) -> i64 {
     timestamp.as_nanosecond().div_euclid(1_000_000) as i64
+}
+
+/// Sample the wall clock once for wire and access-log timestamps.
+pub fn now_epoch_millis() -> i64 {
+    kubernetes_timestamp_millis(Timestamp::now())
+}
+
+/// Preserve auto-grouped fractional precision for JSON reports and observations.
+pub fn serialize_rfc3339_timestamp<S: serde::Serializer>(
+    timestamp: &Timestamp,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let precision = fractional_digits(*timestamp);
+    serializer.collect_str(&format_args!("{timestamp:.precision$}"))
 }
 
 /// Current wall-clock time as an RFC3339 UTC string at **second** precision with a
@@ -21,9 +37,8 @@ pub fn kubernetes_timestamp_millis(timestamp: Timestamp) -> i64 {
 /// serializes (`t.UTC().Format(time.RFC3339)`), so control-plane output is shaped
 /// identically to K8s-native objects.
 ///
-/// Do NOT hand-stamp `Utc::now().to_rfc3339()` (nanosecond precision + `+00:00`
-/// offset) for these fields: it is still valid RFC3339, but no K8s object looks like
-/// that, and mixing the two shapes on one field breaks string-diff / dedup logic
+/// Do not serialize the full timestamp for these fields. Mixing fractional and
+/// whole-second shapes on one field breaks string-diff / dedup logic
 /// that assumes a single form. For hot-path wire-/access-log timestamps use epoch
 /// millis instead. See `skills/03-coding/03-time-conventions.md`.
 pub fn now_rfc3339() -> String {
@@ -33,7 +48,28 @@ pub fn now_rfc3339() -> String {
 /// Format an arbitrary wall-clock instant in the canonical Kubernetes-facing
 /// RFC3339 UTC seconds shape.
 pub fn format_rfc3339(time: SystemTime) -> String {
-    chrono::DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Secs, true)
+    let utc = match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(duration) => UTC_EPOCH.saturating_add(duration),
+        Err(error) => UTC_EPOCH.saturating_sub(error.duration()),
+    };
+    format!("{utc:.0}Z")
+}
+
+/// Format X.509 times including the no-expiration sentinel at the end of year
+/// 9999, outside Jiff's narrower offset-safe Timestamp range.
+pub fn format_epoch_seconds(seconds: i64) -> Option<String> {
+    let utc = UTC_EPOCH.checked_add(SignedDuration::from_secs(seconds)).ok()?;
+    Some(format!("{utc:.0}Z"))
+}
+
+/// Parse an absolute timestamp without treating negative fractions as epoch zero.
+pub fn parse_rfc3339_system_time(value: &str) -> Option<SystemTime> {
+    let duration = parse_rfc3339_epoch(value).ok()?;
+    if duration.is_negative() {
+        SystemTime::UNIX_EPOCH.checked_sub(duration.unsigned_abs())
+    } else {
+        SystemTime::UNIX_EPOCH.checked_add(duration.unsigned_abs())
+    }
 }
 
 /// Parse an HTTP `Retry-After` value as delta-seconds or an HTTP date relative
@@ -72,12 +108,7 @@ pub fn parse_rate_limit_reset(value: &str, now: SystemTime) -> Option<Duration> 
             return Some(duration);
         }
     }
-    let timestamp = chrono::DateTime::parse_from_rfc3339(value).ok()?;
-    let seconds = u64::try_from(timestamp.timestamp()).ok()?;
-    let reset = SystemTime::UNIX_EPOCH
-        .checked_add(Duration::from_secs(seconds))?
-        .checked_add(Duration::from_nanos(u64::from(timestamp.timestamp_subsec_nanos())))?;
-    Some(reset.duration_since(now).unwrap_or(Duration::ZERO))
+    parse_rfc3339_deadline(value, now)
 }
 
 /// Parse one strict RFC3339 absolute deadline relative to `now`.
@@ -86,11 +117,10 @@ pub fn parse_rate_limit_reset(value: &str, now: SystemTime) -> Option<Duration> 
 /// alternatives. Past deadlines return `Duration::ZERO`; malformed or
 /// unrepresentable timestamps and timestamps before the Unix epoch return `None`.
 pub fn parse_rfc3339_deadline(value: &str, now: SystemTime) -> Option<Duration> {
-    let timestamp = chrono::DateTime::parse_from_rfc3339(value.trim()).ok()?;
-    let seconds = u64::try_from(timestamp.timestamp()).ok()?;
-    let deadline = SystemTime::UNIX_EPOCH
-        .checked_add(Duration::from_secs(seconds))?
-        .checked_add(Duration::from_nanos(u64::from(timestamp.timestamp_subsec_nanos())))?;
+    let deadline = parse_rfc3339_system_time(value.trim())?;
+    if deadline < SystemTime::UNIX_EPOCH {
+        return None;
+    }
     Some(deadline.duration_since(now).unwrap_or(Duration::ZERO))
 }
 

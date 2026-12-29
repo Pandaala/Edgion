@@ -436,11 +436,11 @@ impl TimeRangeCondition {
     /// Validate that `after` / `before` are parseable as RFC3339.
     pub fn validate(&self) -> Result<(), String> {
         if let Some(s) = &self.after {
-            chrono::DateTime::parse_from_rfc3339(s)
+            crate::timestamp::parse_rfc3339_bound(s)
                 .map_err(|e| format!("timeRange.after '{s}' is not a valid RFC3339 timestamp: {e}"))?;
         }
         if let Some(s) = &self.before {
-            chrono::DateTime::parse_from_rfc3339(s)
+            crate::timestamp::parse_rfc3339_bound(s)
                 .map_err(|e| format!("timeRange.before '{s}' is not a valid RFC3339 timestamp: {e}"))?;
         }
         Ok(())

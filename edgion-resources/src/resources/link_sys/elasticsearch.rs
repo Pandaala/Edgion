@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -48,17 +48,13 @@ pub struct ElasticsearchClientConfig {
 impl ElasticsearchClientConfig {
     /// Validate that the explicit date pattern can format a UTC timestamp.
     ///
-    /// Formatting is required in addition to parsing: Chrono accepts some
-    /// parsing-only directives, such as `%#z`, that cannot produce output.
-    /// This cold check discards output rather than constructing an index name.
+    /// Exercise the same writer as the bulk worker, including its rejection
+    /// of parsing-only directives such as `%#z`. Discard the generated output.
     pub fn validate_date_pattern(&self) -> Result<(), &'static str> {
         let Some(pattern) = self.index.as_ref().and_then(|index| index.date_pattern.as_deref()) else {
             return Ok(());
         };
-        let timestamp = DateTime::<Utc>::default();
-        timestamp
-            .format(pattern)
-            .write_to(&mut DiscardFormatOutput)
+        crate::utc_format::write_utc(&mut DiscardFormatOutput, Timestamp::UNIX_EPOCH, pattern)
             .map_err(|_| "Elasticsearch index.datePattern must be a strftime pattern that supports UTC formatting")
     }
 }

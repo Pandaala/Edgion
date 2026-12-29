@@ -11,6 +11,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 #[test]
+fn access_log_timestamp_is_a_unix_millisecond_number() {
+    let ctx = EdgionHttpContext::new();
+    let before = std::time::SystemTime::now();
+    let entry = AccessLogEntry::from_context(&ctx);
+    let after = std::time::SystemTime::now();
+    let json: serde_json::Value = serde_json::from_str(&entry.to_json()).unwrap();
+    let millis = |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    assert!((millis(before)..=millis(after)).contains(&json["ts"].as_i64().unwrap()));
+}
+
+#[test]
 fn empty_diagnostics_and_full_marker_are_omitted() {
     let json = AccessLogEntry::from_context(&EdgionHttpContext::new()).to_json();
     assert!(!json.contains(r#""diagnostics""#), "got: {json}");

@@ -168,7 +168,7 @@ const MAX_ECHOED_MODEL_CHARS: usize = 128;
 /// truncated here and JSON-escaped rather than trusted. No rule name, matched
 /// text, or evaluator detail is ever included.
 pub fn content_filter_refusal(model: &str, streaming: bool) -> (&'static str, String) {
-    let created = chrono::Utc::now().timestamp();
+    let created = jiff::Timestamp::now().as_second();
     let truncated = match model.char_indices().nth(MAX_ECHOED_MODEL_CHARS) {
         Some((offset, _)) => &model[..offset],
         None => model,

@@ -10,7 +10,6 @@ use crate::plugins::runtime::conditions::extract::{extract_jwt_claim_values, ext
 use crate::plugins::runtime::log::PluginLog;
 use crate::plugins::runtime::session_adapter::key_value;
 use crate::plugins::runtime::PluginSession;
-use chrono::{DateTime, Utc};
 use edgion_resources::common::KeyGet;
 use edgion_resources::filters::PluginRunningResult;
 use edgion_resources::resources::edgion_plugins::conditions::{
@@ -18,6 +17,8 @@ use edgion_resources::resources::edgion_plugins::conditions::{
     MatchCore, MtlsMatchCondition, PluginConditions, ProbabilityCondition, TimeRangeCondition,
 };
 use edgion_resources::resources::edgion_plugins::BodyRequirement;
+use edgion_resources::timestamp::parse_rfc3339_bound;
+use jiff::{SignedDuration, Timestamp};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -73,8 +74,9 @@ pub(crate) struct SetEval<'a> {
 
 #[derive(Clone)]
 struct CompiledTimeRangeCondition {
-    after: Option<DateTime<Utc>>,
-    before: Option<DateTime<Utc>>,
+    // Signed time since the Unix epoch retains all four-digit RFC3339 years.
+    after: Option<SignedDuration>,
+    before: Option<SignedDuration>,
     negate: bool,
 }
 
@@ -88,11 +90,11 @@ impl CompiledTimeRangeCondition {
     }
 
     fn evaluate(&self) -> bool {
-        let now = Utc::now();
+        let now = Timestamp::now().as_duration();
         self.evaluate_at(&now)
     }
 
-    fn evaluate_at(&self, now: &DateTime<Utc>) -> bool {
+    fn evaluate_at(&self, now: &SignedDuration) -> bool {
         apply_negate(
             time_range_matches_at(now, self.after.as_ref(), self.before.as_ref()),
             self.negate,
@@ -1021,13 +1023,15 @@ fn apply_negate(base: bool, negate: bool) -> bool {
     }
 }
 
-fn parse_time_range_bound(bound: Option<&str>) -> Option<DateTime<Utc>> {
-    bound
-        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-        .map(|value| value.with_timezone(&Utc))
+fn parse_time_range_bound(bound: Option<&str>) -> Option<SignedDuration> {
+    bound.and_then(|value| parse_rfc3339_bound(value).ok())
 }
 
-fn time_range_matches_at(now: &DateTime<Utc>, after: Option<&DateTime<Utc>>, before: Option<&DateTime<Utc>>) -> bool {
+fn time_range_matches_at(
+    now: &SignedDuration,
+    after: Option<&SignedDuration>,
+    before: Option<&SignedDuration>,
+) -> bool {
     after.is_none_or(|after| now >= after) && before.is_none_or(|before| now < before)
 }
 
@@ -1072,7 +1076,7 @@ impl KeyMatchConditionExt for KeyMatchCondition {
 impl TimeRangeConditionExt for TimeRangeCondition {
     /// Evaluate time range condition
     fn evaluate(&self) -> bool {
-        let now = Utc::now();
+        let now = Timestamp::now().as_duration();
         let after = parse_time_range_bound(self.after.as_deref());
         let before = parse_time_range_bound(self.before.as_deref());
         apply_negate(

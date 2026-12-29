@@ -12,10 +12,10 @@
 | **Operator-facing duration** (timeout / interval / ttl — "a length of time") | GEP-2257 string (`30s`, `5m`, `1h30m`, `500ms`) | `parse_duration()` / `GEP2257_PATTERN` (`edgion-resources/src/duration.rs`) | Gateway API standard; no bare numbers/decimals/`d` |
 | **Monotonic elapsed** ("how long has passed", including process-local retry windows) | `std::time::Duration` from a monotonic clock | `Instant::now().saturating_duration_since(prior)` | Wall-clock adjustments must not change elapsed windows; saturating subtraction also handles anomalous or reversed monotonic samples without panicking |
 | **Operator- / K8s-facing timestamp** (status `lastTransitionTime`, ACME `lastRenewalTime`/`lastFailureTime`, EndpointSlice `resolved_at` — "a point in time, persisted") | RFC3339 UTC, **second** precision, `Z`-suffixed (`2026-07-21T10:00:00Z`) | `now_rfc3339()` (`edgion-common/src/time.rs`) | Matches `metav1.Time` serialization — see below |
-| **Hot-path wire-/access-log timestamp** ("a point in time, on the fast path") | Unix epoch **millis** (`i64`) | `chrono::Utc::now().timestamp_millis()` | Cheaper to encode / index per request; deliberately diverges from the RFC3339 shape |
+| **Hot-path wire-/access-log timestamp** ("a point in time, on the fast path") | Unix epoch **millis** (`i64`) | `edgion_common::time::now_epoch_millis()` | Cheaper to encode / index per request; deliberately diverges from the RFC3339 shape |
 | **Internal epoch math** (comparison with a token/nonce's absolute expiry) | `std::time::SystemTime` | `duration_since(UNIX_EPOCH)` — **never** a bare `.unwrap()`; use `.unwrap_or_default()` | An absolute timestamp requires a wall-clock comparison; this is not authority to use wall time for elapsed retry windows |
 
-**Rule of thumb:** `chrono` RFC3339 for anything persisted / human- / K8s-facing;
+**Rule of thumb:** Jiff-backed RFC3339 for anything persisted / human- / K8s-facing;
 `std::time::SystemTime` for absolute epoch comparisons; monotonic time for
 elapsed windows. `RetryBudget` samples elapsed milliseconds once per public
 operation and passes that sample to both its percentage and minimum-rate windows.
@@ -48,11 +48,10 @@ Gateway API status conditions are standard Kubernetes `metav1.Condition`, whose
 t.UTC().Format(time.RFC3339)   // -> UTC, second precision, "Z" suffix
 ```
 
-i.e. exactly `2026-07-21T10:00:00Z`. `now_rfc3339()`
-(`Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)`) produces the byte-identical
+i.e. exactly `2026-07-21T10:00:00Z`. `now_rfc3339()` produces the byte-identical
 shape, so Edgion's control-plane output looks like a native K8s object.
 
-A bare `Utc::now().to_rfc3339()` yields nanosecond precision and a numeric offset
+An unrestricted formatter may include fractional seconds and a numeric offset
 (`2026-07-21T10:00:00.123456789+00:00`). That is still valid RFC3339 and passes the
 OpenAPI `format: date-time` check, **but no K8s-native object ever looks like that**,
 and mixing both shapes on one field breaks string-diff / dedup logic that assumes a
@@ -66,17 +65,25 @@ Therefore every operator/K8s-facing `now()` timestamp goes through `now_rfc3339(
 
 ### Reformatting an existing `metav1.Time` is not the same as stamping `now()`
 
-Sites that read an already-existing `creation_timestamp` / certificate `notAfter` and
-call `.to_rfc3339()` on it are producing an internal change-detection **key** or a
-display value, not writing a fresh operator-facing status timestamp. They are
-self-consistent and are intentionally left as-is
-(`edgion_backend_traffic_policy.rs`, `backend_tls_policy.rs`, ACME `certificate_not_after`).
+Preserve the original instant in policy precedence and certificate validity.
+Use `edgion_resources::timestamp::parse_rfc3339_epoch` for configured absolute
+times. Use `parse_rfc3339_bound` for TimeRange comparisons so fractional leap
+seconds sort before the next minute. Jiff's general parser accepts inputs outside this grammar, including
+bracketed time zones. Certificate deadlines use `parse_rfc3339_system_time`
+and `format_epoch_seconds` in Common to retain the full four-digit X.509 range,
+including the end of year 9999 beyond Jiff's offset-safe `Timestamp` maximum.
+For `SourceCount.observed_at` and test reports, `serialize_rfc3339_timestamp`
+preserves the UTC suffix and 0, 3, 6 or 9 fractional digits.
+
+Use `edgion_resources::utc_format::write_utc` for operator-supplied UTC
+strftime patterns in DSL and Elasticsearch. It preserves the supported directive
+set and returns errors without unwinding.
 
 ## Do / Don't
 
 - **Do** call `edgion_common::time::now_rfc3339()` for any persisted operator/K8s
   timestamp. There is exactly one implementation; import it, don't inline.
-- **Don't** write a bare `Utc::now().to_rfc3339()` / `.to_rfc3339_opts(...)` for those
+- **Don't** use a default `Timestamp::to_string()` for those
   fields.
 - **Don't** hand-roll a duration parser or pull in `humantime` (not a workspace dep);
   `RateLimitLocal` already had to be migrated back once.

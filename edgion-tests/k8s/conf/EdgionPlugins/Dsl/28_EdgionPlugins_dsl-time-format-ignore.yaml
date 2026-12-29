@@ -10,6 +10,6 @@ spec:
       config:
         name: "time-format-ignore"
         source: |
-          // Invalid chrono format specifier — used to panic, now surfaces ApiError.
+          // %Q is invalid in the DSL and must surface ApiError.
           let formatted = time_format(0, "%Q")
           req.set_header("X-Time-Format", to_str(formatted))

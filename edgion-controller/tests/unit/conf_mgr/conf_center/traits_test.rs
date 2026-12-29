@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn source_count_observed_at_preserves_utc_fraction_precision() {
+    for fraction in ["", ".120", ".123400", ".123456780"] {
+        let count = SourceCount {
+            total: 1,
+            observed_at: format!("2026-01-01T01:00:00{fraction}+01:00").parse().unwrap(),
+            consistency: CountConsistency::ObservedScan,
+        };
+        let wire = serde_json::to_value(count).unwrap();
+        assert_eq!(wire["observedAt"], format!("2026-01-01T00:00:00{fraction}Z"));
+    }
+}
+
+#[test]
 fn resource_key_meta_is_constructible() {
     let _meta = ResourceKeyMeta {
         namespace: Some("ns".to_string()),

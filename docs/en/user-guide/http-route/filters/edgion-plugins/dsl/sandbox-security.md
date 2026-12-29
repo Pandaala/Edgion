@@ -286,7 +286,7 @@ Some built-in functions have their own parameter or result limits in addition to
 | `req.body.read` | Non-negative range; requested raw length and output each bounded by `maxStringLen` | Reads the memory-backed or spilled body transparently |
 | `req.body.matches` / other body scans | Total scanned bytes bounded by `maxBodyScanPasses × physical body cap` | Prevents repeated full-body scans |
 | Request-body mutation methods | Result bounded by the physical body cap and 4,096 mutation segments | Mutations are transactional and request-stage only |
-| `time_format` | Format string up to 256 characters | Prevents excessive resource consumption from overly long format strings |
+| `time_format` | Format string up to 256 bytes | Prevents excessive resource consumption from overly long format strings |
 | `regex_find` / `regex_replace` | Pattern up to 1,024 bytes | Guards against ReDoS |
 | `req.header_names` / `resp.header_names` | Returns at most 256 header names | Guards against memory issues from requests with many headers |
 | `resp.set_status` | Final status code must be in range 200–599 | Returns `ApiError` if out of range |

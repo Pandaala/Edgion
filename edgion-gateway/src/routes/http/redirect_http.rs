@@ -273,7 +273,7 @@ impl ProxyHttp for EdgionHttpRedirectProxy {
         let error_msg = e.map(|err| err.to_string());
 
         let entry = RedirectLogEntry {
-            ts: chrono::Utc::now().timestamp_millis(),
+            ts: edgion_common::time::now_epoch_millis(),
             log_type: "redirect",
             request_info: RedirectRequestInfo {
                 direct_peer_ip: &ctx.direct_peer_ip,

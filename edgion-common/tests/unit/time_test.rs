@@ -8,10 +8,49 @@ fn now_rfc3339_is_second_precision_utc_z() {
     assert!(!s.contains('+'), "expected no numeric offset: {s}");
     assert!(!s.contains('.'), "expected no sub-second field: {s}");
     // Round-trips as RFC3339.
-    assert!(
-        chrono::DateTime::parse_from_rfc3339(&s).is_ok(),
-        "not parseable as RFC3339: {s}"
+    assert!(s.parse::<Timestamp>().is_ok(), "not parseable as RFC3339: {s}");
+}
+
+#[test]
+fn rfc3339_system_time_preserves_offsets_and_floors_status_seconds() {
+    let epoch = SystemTime::UNIX_EPOCH;
+    assert_eq!(
+        parse_rfc3339_system_time("1970-01-01T01:00:00.123456789+01:00"),
+        Some(epoch + Duration::from_nanos(123_456_789))
     );
+    assert_eq!(
+        parse_rfc3339_system_time("1969-12-31T23:59:59.999999999Z"),
+        Some(epoch - Duration::from_nanos(1))
+    );
+    assert_eq!(format_rfc3339(epoch - Duration::from_nanos(1)), "1969-12-31T23:59:59Z");
+    assert_eq!(
+        format_rfc3339(epoch + Duration::from_millis(999)),
+        "1970-01-01T00:00:00Z"
+    );
+    for malformed in ["2026-01-01T12:00Z", "2026-01-01T12:00:00Z[UTC]"] {
+        assert_eq!(parse_rfc3339_system_time(malformed), None);
+        assert_eq!(parse_rfc3339_deadline(malformed, epoch), None);
+    }
+    let end = "9999-12-31T23:59:59Z";
+    assert_eq!(format_epoch_seconds(253_402_300_799).as_deref(), Some(end));
+    assert_eq!(format_rfc3339(parse_rfc3339_system_time(end).unwrap()), end);
+    assert_eq!(format_epoch_seconds(253_402_300_800), None);
+}
+
+#[test]
+fn serialized_observations_keep_fractional_precision_groups() {
+    #[derive(serde::Serialize)]
+    struct Observation(#[serde(serialize_with = "serialize_rfc3339_timestamp")] Timestamp);
+    for input in [
+        "1970-01-01T00:00:00Z",
+        "1970-01-01T00:00:00.100Z",
+        "1970-01-01T00:00:00.123400Z",
+        "1970-01-01T00:00:00.123456700Z",
+        "1969-12-31T23:59:59.900Z",
+    ] {
+        let observation = Observation(input.parse().unwrap());
+        assert_eq!(serde_json::to_value(observation).unwrap(), input);
+    }
 }
 
 #[test]
@@ -65,6 +104,13 @@ fn rfc3339_deadline_is_strict_and_maps_past_to_zero() {
     );
     assert_eq!(parse_rfc3339_deadline("30s", now), None);
     assert_eq!(parse_rfc3339_deadline("1700000030", now), None);
+    for parser in [parse_rfc3339_deadline, parse_rate_limit_reset] {
+        assert_eq!(parser("1969-12-31T23:59:59.999999999Z", now), None);
+        assert_eq!(
+            parser("2023-11-14T22:13:20.000000001Z", now),
+            Some(Duration::from_nanos(1))
+        );
+    }
 }
 
 #[test]
@@ -81,11 +127,8 @@ fn reset_timestamp_routing_matches_original_parser_chain() {
         if let Ok(duration) = edgion_resources::duration::parse_duration(value) {
             return Some(duration);
         }
-        let timestamp = chrono::DateTime::parse_from_rfc3339(value).ok()?;
-        let seconds = u64::try_from(timestamp.timestamp()).ok()?;
-        let reset = SystemTime::UNIX_EPOCH
-            .checked_add(Duration::from_secs(seconds))?
-            .checked_add(Duration::from_nanos(u64::from(timestamp.timestamp_subsec_nanos())))?;
+        let timestamp = value.parse::<Timestamp>().ok()?;
+        let reset = SystemTime::UNIX_EPOCH.checked_add(timestamp.as_duration().try_into().ok()?)?;
         Some(reset.duration_since(now).unwrap_or(Duration::ZERO))
     }
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);

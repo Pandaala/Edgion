@@ -101,7 +101,7 @@ EBTP shares Resources' `common::policy_precedence` ordering and prepared carrier
 with BackendTLSPolicy. Controller policy-only status seeding preserves source
 metadata, and every parse replaces submitted `spec.preparedPrecedence` with the
 complete source instant (including legitimate absence). The same instant updates
-conflict state and gates sibling requeues. Chrono serialization retains fractions
+conflict state and gates sibling requeues. Jiff serialization retains fractions
 across List/Watch independently of rounded Kubernetes metadata Time.
 
 Gateway requires the outer prepared value in addition to complete target

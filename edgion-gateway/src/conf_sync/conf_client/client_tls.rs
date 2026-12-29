@@ -148,7 +148,7 @@ impl ClientTls {
         let digest = files.digest();
         let installed = self.installed.load_full();
         if digest == installed.digest {
-            if let Some(reason) = installed.validity.validity_error(chrono::Utc::now().timestamp()) {
+            if let Some(reason) = installed.validity.validity_error(jiff::Timestamp::now().as_second()) {
                 anyhow::bail!(reason);
             }
             return Ok(installed);
@@ -181,7 +181,7 @@ impl ClientTls {
                 let previous = self.installed.load_full();
                 if previous
                     .validity
-                    .validity_error(chrono::Utc::now().timestamp())
+                    .validity_error(jiff::Timestamp::now().as_second())
                     .is_some()
                 {
                     return Err(error.context("previous client certificate is outside its validity window"));

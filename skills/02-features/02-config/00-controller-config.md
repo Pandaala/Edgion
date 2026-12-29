@@ -299,8 +299,8 @@ its own analogous server-side hot reload). See
 | `leaf_ttl` | `CertDuration` | `"365d"` | Validity period minted for new client/server leaf certs |
 | `ca_ttl` | `CertDuration` | `"3650d"` | Validity period minted for a new root CA (renewal keeps the same key, only extends validity) |
 
-Schedules use Croner 4 with the Chrono backend and bundled `chrono-tz` timezone
-data. A fixed local time inside a spring DST gap fires at the end of the gap;
+Schedules use Croner 4 with Jiff's bundled IANA timezone database. Zone names
+are case-sensitive and work without system zoneinfo in release images. A fixed local time inside a spring DST gap fires at the end of the gap;
 for example, Stockholm's nonexistent 02:30 fires at 03:00. In an autumn overlap,
 a fixed local time fires only on its first occurrence, while wildcard schedules
 continue through both occurrences in chronological order. A firing exactly at

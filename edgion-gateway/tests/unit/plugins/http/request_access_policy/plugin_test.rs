@@ -556,7 +556,7 @@ profiles:
 async fn bad_hmac_is_a_non_match_and_allows_sibling_fallback() {
     let config = hmac_fallback_config(false);
     let plugin = RequestAccessPolicy::create(&config, "default", None);
-    let date = chrono::Utc::now().to_rfc2822();
+    let date = httpdate::fmt_http_date(std::time::SystemTime::now());
     let mut session = ip_session();
     session.expect_direct_peer_ip().return_const("192.0.2.10".to_string());
     session.expect_remote_ip().return_const("198.51.100.8".to_string());
@@ -581,7 +581,7 @@ async fn bad_hmac_is_a_non_match_and_allows_sibling_fallback() {
 async fn hmac_body_capture_failure_is_terminal_for_the_policy() {
     let config = hmac_fallback_config(true);
     let plugin = RequestAccessPolicy::create(&config, "default", None);
-    let date = chrono::Utc::now().to_rfc2822();
+    let date = httpdate::fmt_http_date(std::time::SystemTime::now());
     let digest = "SHA-256=unused".to_string();
     let authorization = signed_authorization(&date, Some(&digest));
     let mut session = ip_session();
@@ -617,7 +617,7 @@ async fn hmac_logical_body_limit_is_a_non_match_and_allows_sibling_fallback() {
         ..BodyRequirement::fail_close()
     };
     let plugin = RequestAccessPolicy::create(&config, "default", Some(requirement));
-    let date = chrono::Utc::now().to_rfc2822();
+    let date = httpdate::fmt_http_date(std::time::SystemTime::now());
     let digest = "SHA-256=unused".to_string();
     let authorization = signed_authorization(&date, Some(&digest));
     let mut session = ip_session();
@@ -643,7 +643,7 @@ async fn hmac_logical_body_limit_is_a_non_match_and_allows_sibling_fallback() {
 async fn hmac_digest_read_failure_is_terminal_for_the_policy() {
     let config = hmac_fallback_config(true);
     let plugin = RequestAccessPolicy::create(&config, "default", None);
-    let date = chrono::Utc::now().to_rfc2822();
+    let date = httpdate::fmt_http_date(std::time::SystemTime::now());
     let digest = "SHA-256=unused".to_string();
     let authorization = signed_authorization(&date, Some(&digest));
     let mut session = ip_session();

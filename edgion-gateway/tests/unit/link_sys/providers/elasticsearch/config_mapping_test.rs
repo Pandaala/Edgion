@@ -281,9 +281,9 @@ fn current_index_name_preserves_valid_utc_output() {
         assert_eq!(config.current_index_name().unwrap(), format!("edgion-logs-{suffix}"));
     }
     config.date_pattern = "%Y.%m.%d".into();
-    let before = chrono::Utc::now().format(&config.date_pattern).to_string();
+    let before = jiff::fmt::strtime::format(&config.date_pattern, jiff::Timestamp::now()).unwrap();
     let actual = config.current_index_name().unwrap();
-    let after = chrono::Utc::now().format(&config.date_pattern).to_string();
+    let after = jiff::fmt::strtime::format(&config.date_pattern, jiff::Timestamp::now()).unwrap();
     assert!(actual == format!("edgion-logs-{before}") || actual == format!("edgion-logs-{after}"));
 }
 

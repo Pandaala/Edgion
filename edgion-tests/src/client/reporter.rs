@@ -2,8 +2,8 @@
 
 use crate::framework::{SuiteResult, TestResults};
 use anyhow::Result;
-use chrono::Utc;
 use console::style;
+use jiff::Timestamp;
 use serde::Serialize;
 use std::time::Duration;
 
@@ -130,7 +130,7 @@ impl JsonReporter {
             .collect();
 
         JsonReport {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             total_duration: total_duration.as_secs_f64(),
             total_tests: results.total_tests(),
             passed: results.total_passed(),
@@ -178,7 +178,8 @@ impl JsonReporter {
 
 #[derive(Serialize)]
 struct JsonReport {
-    timestamp: chrono::DateTime<Utc>,
+    #[serde(serialize_with = "edgion_common::time::serialize_rfc3339_timestamp")]
+    timestamp: Timestamp,
     total_duration: f64,
     total_tests: usize,
     passed: usize,
