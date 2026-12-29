@@ -27,18 +27,30 @@ pub fn from_str<'de, T: Deserialize<'de>>(input: &'de str) -> Result<T, Error> {
     serde_saphyr::from_str_with_options::<Strict<T>>(input, options()).map(|v| v.0)
 }
 
+// Large IpLists can exhaust the default node budget even in a small file.
+// Keep the event ceiling (which also counts collection ends) and all other
+// parser limits. Process settings and embedded credentials use options().
+fn resource_options() -> Options {
+    let mut opts = options();
+    opts.budget = serde_saphyr::budget! {
+        max_nodes: 1_000_000,
+        max_events: 1_000_000,
+    };
+    opts
+}
+
 /// Decode a resource whose mapping keys are strings. Saphyr's default
 /// duplicate check can conflate distinct spellings such as 0x10 and 16.
 /// Retry only after a full, recursive string-key check has succeeded.
 pub fn resource<'de, T: Deserialize<'de>>(input: &'de str) -> Result<T, Error> {
-    match from_str(input) {
+    match serde_saphyr::from_str_with_options::<Strict<T>>(input, resource_options()) {
         Err(Error::DuplicateMappingKey { .. }) => {
             document(input)?;
-            let mut opts = options();
+            let mut opts = resource_options();
             opts.duplicate_keys = serde_saphyr::DuplicateKeyPolicy::PassThrough;
             serde_saphyr::from_str_with_options::<Strict<T>>(input, opts).map(|v| v.0)
         }
-        result => result,
+        result => result.map(|v| v.0),
     }
 }
 

@@ -372,6 +372,141 @@ async fn structured_root_kind_controls_init_channel() {
 }
 
 #[tokio::test]
+async fn large_ip_list_reaches_the_sync_snapshot_on_startup_and_reload() {
+    use crate::conf_mgr::conf_center::common::DEFAULT_CONTROLLER_NAME;
+    use crate::conf_mgr::conf_center::file_system::FileSystemResourceController;
+    use crate::conf_mgr::sync_runtime::resource_processor::handlers::{EdgionConfigDataHandler, GatewayClassOwnership};
+    use crate::conf_mgr::sync_runtime::{ResourceProcessor, ShutdownHandle};
+    use crate::conf_mgr::ControllerRuntime;
+    use crate::conf_sync::conf_server::WatchObj;
+    use edgion_resources::edgion_plugins::{AccessDecision, DefaultAction};
+    use edgion_resources::matcher::ip_cidr_helpers::{build_grouped_matcher_partial, evaluate_ip_access_multi};
+    use edgion_resources::{ConfigEntry, EdgionConfigData};
+    use std::net::Ipv4Addr;
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("default")).unwrap();
+    let path = dir.path().join("default/EdgionConfigData_default_blocklist.yaml");
+    let write_list = |start: u32| {
+        let cidrs: Vec<_> = (start..start + 250_000)
+            .map(|i| Ipv4Addr::from(i).to_string())
+            .collect();
+        let document = serde_json::json!({
+            "apiVersion":"edgion.io/v1","kind":"EdgionConfigData",
+            "metadata":{"name":"blocklist","namespace":"default"},
+            "spec":{"data":{"type":"IpList","config":{"items":[{"name":"blocked","cidrs":cidrs}]}}}
+        });
+        std::fs::write(&path, document.to_string()).unwrap();
+    };
+    let registry = Arc::new(PathRegistry::new());
+    let watcher = FileSystemWatcher::new(dir.path().into(), registry.clone(), None);
+    let handler = EdgionConfigDataHandler::new(GatewayClassOwnership::new(DEFAULT_CONTROLLER_NAME.into()));
+    let kind = "EdgionConfigData";
+    let processor = Arc::new(ResourceProcessor::new(
+        kind,
+        4,
+        Arc::new(handler),
+        Arc::new(ControllerRuntime::default()),
+    ));
+    let cache = processor.cache();
+    let shutdown = ShutdownHandle::new();
+    let controller = FileSystemResourceController::new(
+        kind,
+        processor,
+        dir.path().into(),
+        registry,
+        watcher.subscribe(kind).await,
+    )
+    .with_shutdown(shutdown.signal());
+    let run = tokio::spawn(controller.run());
+    let first = u32::from(Ipv4Addr::new(10, 0, 0, 1));
+    for start in [first, first + 1] {
+        let previous = cache.current_version();
+        write_list(start);
+        if start == first {
+            watcher.init_phase().await.unwrap();
+        } else {
+            watcher
+                .dispatch_file_event(&path, EventKind::Modify(ModifyKind::Data(DataChange::Content)))
+                .await
+                .unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !cache.is_ready() || cache.current_version() == previous {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Exercise the actual List payload and the Gateway's shared deny-only evaluator.
+        let (wire, _) = cache.list_json().unwrap();
+        let [resource]: [EdgionConfigData; 1] = serde_json::from_str(&wire).unwrap();
+        let ConfigEntry::IpList(list) = resource.spec.data else {
+            panic!("expected IpList")
+        };
+        assert_eq!(list.items[0].cidrs.len(), 250_000);
+        let (matcher, errors) = build_grouped_matcher_partial(&list.items);
+        assert!(errors.is_empty());
+        let decide = |ip: u32| {
+            evaluate_ip_access_multi([&matcher], [], false, &DefaultAction::Allow, &Ipv4Addr::from(ip).into())
+        };
+        assert!(matches!(
+            decide(start - 1),
+            AccessDecision::Default(DefaultAction::Allow)
+        ));
+        for ip in [start, start + 249_999] {
+            assert!(matches!(decide(ip), AccessDecision::DenyByGroup(name) if &*name == "blocked"));
+        }
+    }
+    shutdown.shutdown();
+    tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn over_budget_init_file_is_skipped_with_a_value_free_diagnostic() {
+    use std::io::{Read, Seek};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Secret_default_oversize.yaml");
+    let document = format!(
+        "kind: Secret\nmetadata: {{name: oversize, namespace: default}}\ndata: [private-sentinel,{}0]",
+        "0,".repeat(1_000_000)
+    );
+    std::fs::write(&path, document).unwrap();
+    let registry = Arc::new(PathRegistry::new());
+    let watcher = FileSystemWatcher::new(dir.path().into(), registry.clone(), None);
+    let mut rx = watcher.subscribe("Secret").await;
+    let mut logs = tempfile::tempfile().unwrap();
+    let sink = logs.try_clone().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || sink.try_clone().unwrap())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    watcher.init_phase().await.unwrap();
+    assert!(registry
+        .winner_of(&ResourceKey::new("Secret", "default/oversize"))
+        .is_none());
+    assert!(matches!(rx.try_recv().unwrap(), FileSystemEvent::Init));
+    assert!(matches!(rx.try_recv().unwrap(), FileSystemEvent::InitDone));
+    logs.rewind().unwrap();
+    let mut output = String::new();
+    logs.read_to_string(&mut output).unwrap();
+    let line = output
+        .lines()
+        .find(|line| line.contains("YAML parsing budget exceeded"))
+        .unwrap();
+    assert!(line.contains("Secret_default_oversize.yaml"));
+    assert!(!output.contains("private-sentinel"));
+}
+
+#[tokio::test]
 async fn invalid_init_envelopes_do_not_register_or_dispatch() {
     for document in [
         "kind: HTTPRoute\nmetadata: [",

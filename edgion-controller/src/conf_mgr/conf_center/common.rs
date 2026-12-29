@@ -258,7 +258,7 @@ where
         // cannot be represented in a JSON diagnostic view. Syntax, duplicate
         // key and budget errors remain fatal before typed deserialization.
         Err(error @ (YamlError::Unexpected { .. } | YamlError::SerdeInvalidType { .. })) if advisory => {
-            let mut parsed = yaml::from_str::<K>(content).map_err(decode_error)?;
+            let mut parsed = yaml::resource::<K>(content).map_err(decode_error)?;
             populate_unknown_fields_non_fatal(kind, Err(error), &mut parsed);
             return Ok(parsed);
         }

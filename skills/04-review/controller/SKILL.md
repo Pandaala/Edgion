@@ -23,7 +23,7 @@ before applying a decision to current code.
 
 - [FS initialization delivery and backpressure](regression-guards/fs-initial-delivery-backpressure.md)
 
-- [Structured file initialization envelopes](regression-guards/structured-file-init-envelope.md)
+- [Structured file initialization and resource parsing budgets](regression-guards/structured-file-init-envelope.md)
 
 - [Configuration writer error has one export](regression-guards/conf-writer-error-single-export.md)
 - [Reference-manager APIs use canonical names](regression-guards/reference-manager-canonical-surface.md)

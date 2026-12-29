@@ -2,6 +2,19 @@ use super::*;
 use serde_json::{json, Value};
 
 #[test]
+fn resource_node_allowance_keeps_the_other_parser_limits() {
+    let base = options().budget.unwrap();
+    let resource = resource_options().budget.unwrap();
+    assert_eq!(base.max_nodes, 250_000);
+    assert_eq!(resource.max_nodes, 1_000_000);
+    assert_eq!(resource.max_events, 1_000_000);
+    assert_eq!(resource.max_depth, base.max_depth);
+    assert_eq!(resource.max_aliases, base.max_aliases);
+    assert_eq!(resource.max_total_scalar_bytes, base.max_total_scalar_bytes);
+    assert_eq!(resource.max_recorded_anchor_bytes, base.max_recorded_anchor_bytes);
+}
+
+#[test]
 fn scalar_spelling_and_literal_merge_keys_survive_resource_decoding() {
     let doc = "base: &base {enabled: true}\nspec: {<<: *base, on: off, id: 0012, token: 1_200}";
     let expected = json!({"base": {"enabled": true}, "spec": {"<<": {"enabled": true}, "on": "off", "id": "0012", "token": "1_200"}});

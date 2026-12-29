@@ -58,17 +58,23 @@ The auto-generated enum contains all 20 resource types:
 
 ## Untyped resource envelope
 
-`edgion-resources::resource::meta::extract_resource_metadata` owns structured
+`edgion-resources::resource::meta::try_extract_resource_metadata` owns structured
 YAML/JSON extraction of the root kind and metadata identity before a caller knows
 the resource type. Controller Admin, FS storage, FS initialization scanning and
-CLI apply/delete share it. `ResourceKind::from_kind_name` separately maps kind
+CLI apply/delete share it. FS initialization distinguishes parser budget errors.
+The other callers use `extract_resource_metadata` to treat an error as an absent
+envelope. `ResourceKind::from_kind_name` separately maps kind
 strings and existing aliases; wire discriminants and registration stay unchanged.
 
 The helper requires a metadata key, not a validated metadata object, and returns
 optional string fields. Both formats pass through `yaml::document` for recursive
 string-key checks. A non-JSON key in an unrelated extension can fall back to
 typed header extraction. The consumer still validates the full resource. Its temporary document tree is dropped before
-returning, with no opaque spec retained in the result. Do not reintroduce lexical
+returning, with no opaque spec retained in the result. The manifest and typed
+resource readers share a per-document limit of 1,000,000 nodes and 1,000,000
+events. Keys and containers consume nodes and collection ends also consume events.
+Process settings and embedded credential lists retain their separate defaults.
+Do not reintroduce lexical
 kind scanning: nested fields and quoting cannot identify the root envelope. See
 [ARCH-047's regression boundary](../../04-review/controller/regression-guards/structured-file-init-envelope.md).
 

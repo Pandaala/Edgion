@@ -33,6 +33,31 @@ there is no additional scanner or generic dispatch mechanism. See
 [FS architecture](../../../01-architecture/01-controller/03-config-center/01-file-system.md)
 and [resource envelope ownership](../../../01-architecture/00-common/03-resource-system.md#untyped-resource-envelope).
 
+## Large resource documents
+
+YAML-01 found that a compact, single-group `EdgionConfigData` with 250,000 bare
+IPv4 addresses in `spec.data.config.items[].cidrs` exceeded serde-saphyr 2.2's
+250,000-node default. The envelope returned None before registration. Neither
+typed loading nor reliable dispatch could recover the file. CLI diff rejected
+the local manifest before its source GET. A missing deny-only list can leave
+the [existing ACL default](../../ip-restriction/regression-guards/deny-allow-default-algorithm-extracted-to-evaluate-ip-access.md)
+in effect.
+
+The correction shares `yaml::resource_options` across `document` and `resource`,
+including typed header and advisory fallbacks and string-key duplicate checks.
+The node ceiling now matches the existing one-million-event ceiling. Collection
+ends consume events too. This permits more transient allocation for flat lists
+without raising depth, alias or scalar byte limits. Process and credential
+readers keep their original budget. File initialization uses
+`try_extract_resource_metadata` to report a budget failure once per rejected
+file per scan, with its path and a fixed message. It never logs the parser
+error or retries a budget failure.
+
+Source GET and CLI byte limits remain independent. A million addresses require
+[separate named lists](../../../../docs/en/user-guide/http-route/filters/edgion-plugins/ip-restriction.md#split-large-ip-lists)
+with independent updates. Recheck admission across these readers if parser
+defaults, source limits, or manifest fallbacks change.
+
 ## Alternatives and limits
 
 Direct reuse materializes a transient Value during each cold scan lookup and
@@ -57,12 +82,20 @@ The mirrored watcher unit tests drive real tempfile prime/dispatch channels:
 `structured_root_kind_controls_init_channel`,
 `invalid_init_envelopes_do_not_register_or_dispatch`, and
 `repaired_structured_envelope_reloads_with_filename_collision_identity`.
-They cover exact InitApply channel/content, empty alternate channels, scan silence,
+They cover exact InitApply channel/content, empty alternate channels, pre-dispatch silence,
 filename-owned collisions, repaired/repeated generations and snapshot release.
 Existing phase, replay, document-release, typed-identity/API-version and
 single-worker tests remain required. Envelope tests characterize metadata shape,
 non-string kind, YAML aliases/tags, rejection of duplicate YAML and JSON keys,
 and identity extraction with unrelated complex keys.
+
+For YAML-01, `diff_reads_and_compares_a_large_ip_list` passed with one mock
+source GET and an equal comparison. The Resources YAML and envelope tests passed,
+including the budget isolation checks. The watcher tests
+`large_ip_list_reaches_the_sync_snapshot_on_startup_and_reload` and
+`over_budget_init_file_is_skipped_with_a_value_free_diagnostic` passed in the
+97-test Controller selection. They cover the serialized List snapshot, shared
+deny evaluator and file-level log boundary.
 
 Fresh check results are recorded in the implementation record after execution;
 these unit tests do not establish live Kubernetes or end-to-end gateway behavior.
@@ -73,3 +106,4 @@ or parser dependencies change.
 
 - ARCH-047: structured resource-kind extraction; replaces lexical cold-scan
   classification with the existing Resources envelope owner.
+- YAML-01: bounded resource parsing and file-level budget diagnostics.

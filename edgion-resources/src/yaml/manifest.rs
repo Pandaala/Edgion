@@ -9,20 +9,23 @@ use std::fmt;
 
 /// Decode one JSON-compatible YAML document with string-key duplicate checks.
 pub fn document(input: &str) -> Result<Value, serde_saphyr::Error> {
-    decode(input, false)
+    decode(input, super::resource_options(), false)
 }
 
 /// Require a sequence at the root while retaining manifest key checks and
 /// the parser's source location for a malformed credential list.
 pub fn document_list(input: &str) -> Result<Vec<Value>, serde_saphyr::Error> {
-    match decode(input, true)? {
+    match decode(input, super::options(), true)? {
         Value::Array(entries) => Ok(entries),
         _ => Err(serde_saphyr::Error::custom("expected a YAML sequence")),
     }
 }
 
-fn decode(input: &str, require_sequence: bool) -> Result<Value, serde_saphyr::Error> {
-    let mut options = super::options();
+fn decode(
+    input: &str,
+    mut options: serde_saphyr::Options,
+    require_sequence: bool,
+) -> Result<Value, serde_saphyr::Error> {
     // Preserve distinct spellings such as 0x10 and 16 until ManifestVisitor
     // checks for duplicate string keys at every depth.
     options.duplicate_keys = serde_saphyr::DuplicateKeyPolicy::PassThrough;

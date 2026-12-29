@@ -86,6 +86,50 @@ IPv4、IPv6、IPv4 映射 IPv6 使用同一规范匹配器。IpList 中的裸地
 
 每份 IpList 的 IPv4 和 IPv6 规则共用 65,534 个分组标签。一个分组的首条有效 CIDR 通过文本去重、进入匹配器时占用一个标签，组内后续 CIDR 复用该标签。标签用完后，Gateway 跳过需要新标签的分组，保留之前的规则。可查看名单的 `PartiallyInvalid=True` 状态了解详情。超限分组可以拆到其他 IpList 中，前缀有重叠时请核对引用顺序。
 
+## 拆分大型 IP 名单
+
+使用 FileSystem 配置中心时，可把 100 万个 IPv4 地址拆成 5 份，每份约 20 万条。每个文件保存一个独立的 `EdgionConfigData`，名称从 `blocklist-0` 到 `blocklist-4`。例如，在配置目录的 `default/EdgionConfigData_default_blocklist-0.yaml` 中写入第一份名单。下面仅展示两个地址。
+
+```yaml
+apiVersion: edgion.io/v1
+kind: EdgionConfigData
+metadata:
+  name: blocklist-0
+  namespace: default
+spec:
+  data:
+    type: IpList
+    config:
+      items:
+        - name: blocked
+          cidrs: ["192.0.2.5", "198.51.100.9"]
+```
+
+其余四份使用各自的文件名、`metadata.name` 和地址。确认五份名单均已发布后，在 `default/EdgionPlugins_default_deny-blocklist.yaml` 中按顺序引用它们。
+
+```yaml
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: deny-blocklist
+  namespace: default
+spec:
+  requestPlugins:
+    - type: IpRestriction
+      config:
+        denyRefs:
+          - name: blocklist-0
+          - name: blocklist-1
+          - name: blocklist-2
+          - name: blocklist-3
+          - name: blocklist-4
+        defaultAction: allow
+```
+
+各份名单独立更新。使用上面的默认允许策略时，缺失一份名单可能放行仅该名单拒绝的地址。替换名单时，先发布并核实新资源，再切换引用，最后删除旧资源。
+
+每个 YAML 或 JSON 资源文档最多允许 100 万个节点和 100 万个解析事件。字段名、容器和地址都会占用节点，容器结束等事件也计入事件总数。文件初始化扫描遇到解析预算超限时，Controller 会跳过该文件，并记录路径和 `YAML parsing budget exceeded`。请缩小文件或拆分资源。使用 `edgion-cli diff` 时，还需遵守 FileSystem 源查询的单文件 8 MiB 限制，以及 CLI 每个输入文件和响应各 10 MiB 的限制。IPv6、较长的 CIDR 或较多缩进可能需要更小的分片。
+
 ## 动态更新与发布
 
 IpList 内容、启用状态、类型或可见性变化，会影响后续判定，无需重建引用插件。一次分派的 Condition 与 ACL 使用同一不可变 ConfigData 快照，嵌套 ExtensionRef 也遵守这一点；已持有快照保持原代，下一次分派可观察删除与恢复。

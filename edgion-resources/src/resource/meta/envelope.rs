@@ -27,6 +27,12 @@ pub struct ResourceMetadata {
 /// this extraction is not typed resource validation. Individual fields inside the
 /// returned `ResourceMetadata` may still be `None` when absent.
 pub fn extract_resource_metadata(content: &str) -> Option<ResourceMetadata> {
+    try_extract_resource_metadata(content).ok().flatten()
+}
+
+/// Preserve parser failures for callers that diagnose rejected files.
+/// A missing metadata key is still an absent envelope. Never log the raw error.
+pub fn try_extract_resource_metadata(content: &str) -> Result<Option<ResourceMetadata>, serde_saphyr::Error> {
     let value;
     // A non-JSON key in an unrelated extension must not hide a resource
     // before the typed loader can apply its unknown-field policy.
@@ -40,13 +46,16 @@ pub fn extract_resource_metadata(content: &str) -> Option<ResourceMetadata> {
     let (kind, metadata) = match crate::yaml::document(content) {
         Ok(document) => {
             value = document;
-            (value.get("kind"), value.get("metadata")?)
+            let Some(metadata) = value.get("metadata") else {
+                return Ok(None);
+            };
+            (value.get("kind"), metadata)
         }
         Err(serde_saphyr::Error::Unexpected { .. } | serde_saphyr::Error::SerdeInvalidType { .. }) => {
-            header = crate::yaml::from_str::<Header>(content).ok()?;
+            header = crate::yaml::resource::<Header>(content)?;
             (Some(&header.kind), &header.metadata)
         }
-        Err(_) => return None,
+        Err(error) => return Err(error),
     };
     let kind = kind.and_then(|v| v.as_str()).map(str::to_owned);
 
@@ -57,7 +66,7 @@ pub fn extract_resource_metadata(content: &str) -> Option<ResourceMetadata> {
 
     let name = metadata.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
 
-    Some(ResourceMetadata { kind, namespace, name })
+    Ok(Some(ResourceMetadata { kind, namespace, name }))
 }
 
 #[cfg(test)]

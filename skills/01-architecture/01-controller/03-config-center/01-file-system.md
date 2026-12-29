@@ -115,7 +115,7 @@ snapshot — it emits **no** events:
 1. WalkDir recursively traverses the configuration directory
 2. Filter `.yaml` / `.yml` files, exclude `.status` files
 3. Read file contents and extract the structured root kind through Resources
-   `resource::meta::extract_resource_metadata`, then map the string through
+   `resource::meta::try_extract_resource_metadata`, then map the string through
    `ResourceKind::from_kind_name`
 4. Resolve key collisions into a new `PathRegistry` generation and swap it atomically
 5. Store the winning `(path, content)` list grouped by Kind for `dispatch_init`
@@ -123,7 +123,9 @@ snapshot — it emits **no** events:
 The envelope helper is shared with Admin, CLI and FS storage. Quoted YAML keys,
 flow mappings and JSON field order therefore do not change the selected channel;
 nested `kind` fields never select it (ARCH-047). Unparseable documents, absent
-metadata, and absent/non-string/unknown root kinds are skipped. Metadata presence
+metadata, and absent/non-string/unknown root kinds are skipped. A parsing budget
+failure emits a file-level error with the path and a fixed message before the
+skip. The parser error and document contents stay out of the log. Metadata presence
 alone is not schema validation: filename identity, source API version and typed
 resource checks still run in the resource controller. The filename remains the
 registry key even when content metadata differs.

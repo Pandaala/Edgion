@@ -7,5 +7,5 @@ mod envelope;
 mod impls;
 mod traits;
 
-pub use envelope::{extract_resource_metadata, ResourceMetadata};
+pub use envelope::{extract_resource_metadata, try_extract_resource_metadata, ResourceMetadata};
 pub use traits::{extract_sync_version, extract_version, key_name_from_metadata, set_sync_version, ResourceMeta};

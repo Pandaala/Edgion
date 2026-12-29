@@ -86,6 +86,50 @@ IPv4, IPv6 and IPv4-mapped IPv6 membership use the shared canonical matcher. Bar
 
 Each IpList has 65,534 group labels shared by IPv4 and IPv6. A group uses one label when its first valid CIDR passes textual deduplication and reaches the matcher. Additional CIDRs in that group reuse its label. When labels run out, the Gateway skips groups requiring new labels and keeps earlier rules. Check the list's `PartiallyInvalid=True` condition for details. Split excess groups into separate IpLists and review reference order when prefixes overlap.
 
+## Split large IP lists
+
+With the FileSystem configuration center, you can split one million IPv4 addresses across five files of about 200,000 entries each. Give each file a separate `EdgionConfigData` name from `blocklist-0` through `blocklist-4`. Save the first list as `default/EdgionConfigData_default_blocklist-0.yaml` under the configuration directory. This example shows just two addresses.
+
+```yaml
+apiVersion: edgion.io/v1
+kind: EdgionConfigData
+metadata:
+  name: blocklist-0
+  namespace: default
+spec:
+  data:
+    type: IpList
+    config:
+      items:
+        - name: blocked
+          cidrs: ["192.0.2.5", "198.51.100.9"]
+```
+
+Use a distinct filename, `metadata.name` and address set for each remaining list. Verify that all five lists are published before referencing them in order in `default/EdgionPlugins_default_deny-blocklist.yaml`.
+
+```yaml
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: deny-blocklist
+  namespace: default
+spec:
+  requestPlugins:
+    - type: IpRestriction
+      config:
+        denyRefs:
+          - name: blocklist-0
+          - name: blocklist-1
+          - name: blocklist-2
+          - name: blocklist-3
+          - name: blocklist-4
+        defaultAction: allow
+```
+
+Each list updates independently. With the default allow policy above, a missing list can let through addresses denied only by that list. Publish and verify replacement lists before switching references, then remove the old lists.
+
+Each YAML or JSON resource document has limits of 1,000,000 nodes and 1,000,000 parser events. Keys, containers and addresses count as nodes. Events also include collection endings. During initialization the Controller skips files that exceed a parsing budget and logs the path with `YAML parsing budget exceeded`. Reduce or split the resource. For `edgion-cli diff`, FileSystem source queries also limit each file to 8 MiB, and the CLI limits each input file and response to 10 MiB each. IPv6, longer CIDRs or more indentation may require smaller files.
+
 ## Hot reload and publication
 
 Changing an IpList's content, enable flag, type or visibility affects subsequent decisions without rebuilding the referring plugin. One dispatch uses one immutable ConfigData snapshot for both shared Conditions and ACL membership, including nested ExtensionRef execution. A held snapshot keeps its original generation; the next dispatch can observe deletion and restoration.

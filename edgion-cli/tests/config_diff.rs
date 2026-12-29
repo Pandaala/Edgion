@@ -131,6 +131,28 @@ metadata: {name: absent}
 }
 
 #[tokio::test]
+async fn diff_reads_and_compares_a_large_ip_list() {
+    let server = MockServer::start().await;
+    let cidrs: Vec<_> = (1..=250_000u32)
+        .map(|i| std::net::Ipv4Addr::from(0x0a00_0000 + i).to_string())
+        .collect();
+    let manifest = json!({
+        "apiVersion":"edgion.io/v1", "kind":"EdgionConfigData",
+        "metadata":{"name":"blocklist","namespace":"default"},
+        "spec":{"data":{"type":"IpList","config":{"items":[{"name":"blocked","cidrs":cidrs}]}}}
+    });
+    source(
+        &server,
+        "/api/v1/namespaced/EdgionConfigData/default/blocklist",
+        ResponseTemplate::new(200).set_body_json(&manifest),
+    )
+    .await;
+    let output = run(&server.uri(), &[&manifest.to_string()], &["--token", "diff-token"]).await;
+    assert_report(output, 0, "document 1: equal\n");
+    assert_reads(&server, 1).await;
+}
+
+#[tokio::test]
 async fn compares_plain_scalar_keys_using_their_original_spelling() {
     let server = MockServer::start().await;
     source(
