@@ -22,9 +22,16 @@ and unconditional key/runtime copies in temporary passthrough inputs.
 canonical effective-reference constructor. Its immutable getters keep typed and
 lookup identities together. Contract validation, invalid-share admission, model
 listing, composite checks and continuation inspection use borrowed `&str` keys.
-Candidate projections borrow the locally pinned route generation; ready plans
-retain their own key and logical handle. Passthrough consumes a lazy iterator of
-borrowed weight/runtime facts, short-circuiting Reject and canonical rewrites.
+
+IMPROVE-GATEWAY-07 removed the temporary specification and lookup-result
+vectors from request planning. `build_plan_candidates` sizes the final vector
+by permitted AI slots and resolves each borrowed key with `get_by_key` on the
+request's captured `AiBackendSnapshot`. The logical handle keeps the original
+route index, the effective weight comes from the original slot, and `order`
+counts only retained entries. Missing runtimes stay `None` and zero weights
+retain their slots. Each entry owns its key and captures policy and credential
+outlier state. Before model resolution, passthrough borrows weight and runtime
+from those entries, short-circuiting Reject and canonical rewrites.
 
 Separate passes remain necessary: denied/missing declared shares, model-route
 promotion and provider/TPM publication-skew checks have different contracts. Raw
@@ -56,11 +63,21 @@ resolved flag, preserving its assertions. No full workspace test, live integrati
 or throughput measurement was run. These results are historical evidence, not a
 substitute for verification after subsequent changes.
 
+The `plan_candidates_` tests in `tests/unit/ai/http/proxy_test.rs` check
+slot alignment across a filtered Service, missing and zero-weight entries, and
+retained backend and credential state after store replacement. Allocation
+checks isolate the warmed builder with one credential per backend and one or
+16 permitted slots out of 16 declarations. The IMPROVE-GATEWAY-07 run of
+`cargo test -p edgion-gateway --lib ai::` passed 627 tests. The builder
+made 3 and 33 allocations respectively. Requested bytes matched the final
+vector, owned keys and credential vectors exactly in both fixtures.
+
 Re-evaluate when target identity, snapshot lifetime, retained candidate shape,
 ReferenceGrant authorization, continuation fences or passthrough semantics change.
 
 ## Resolution references
 
+- IMPROVE-GATEWAY-07 — confirmed redundant candidate staging removed from AiProxy.
 - ARCH-008: implemented ownership correction, independently approved by
   `/root/result_review` after the verification above. Completed implementation
   task records were removed at the user's request; the original architecture

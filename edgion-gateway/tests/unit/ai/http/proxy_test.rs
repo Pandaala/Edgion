@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use crate::ai::runtime::backend_store::RuntimeWildcardModel;
 use crate::ai::{ResolvedModel, RuntimeAiBackend, RuntimeAiCredentialPool, RuntimeAiEndpoint};
+use crate::backends::policy::backend_traffic::BackendTrafficPolicyStore;
 use crate::plugins::common::redis_rate_limiter::RedisRateLimiter;
 use crate::plugins::PluginRuntime;
-use crate::routes::http::match_unit::CompiledBackend;
+use crate::routes::http::match_unit::{compile_http_backend_fixture, CompiledBackend};
 use edgion_resources::resources::common::RefDenied;
 use edgion_resources::resources::edgion_backend::AiProvider;
 use edgion_resources::resources::edgion_plugins::{
@@ -126,6 +127,92 @@ fn ai_candidate_lookup_borrows_compiled_key_without_allocating() {
         Arc::new(PluginRuntime::new()),
     );
     assert!(ai_candidate_spec(&invalid).is_none());
+}
+
+#[test]
+fn plan_candidates_preserve_slots_weights_and_captured_runtimes_after_refresh() {
+    let store = native_admission_store();
+    let snapshot = store.snapshot();
+    let runtime = snapshot.get_by_key("tenant-b/provider").unwrap();
+    store.full_set(&HashMap::new());
+    assert!(store.snapshot().get_by_key("tenant-b/provider").is_none());
+
+    let provider = compiled_ai_backend(None);
+    let compile = |slot, name: &str| {
+        let mut schema = provider.schema().clone();
+        schema.name = name.into();
+        compile_http_backend_fixture(schema, "tenant-a", slot, Arc::new(PluginRuntime::new()))
+    };
+    let backends = Arc::from([
+        provider.clone(),
+        compiled_service_backend(0),
+        compile(2, "missing"),
+        compile(3, "provider"),
+    ]);
+    let policies = BackendTrafficPolicyStore::new().snapshot();
+    let candidates = build_plan_candidates(&backends, &[7, 0, 5, 0], &snapshot, &policies, None);
+    assert_eq!(candidates.len(), 3);
+    for (candidate, (slot, order, weight)) in candidates.iter().zip([(0, 0, 7), (2, 1, 5), (3, 2, 0)]) {
+        assert_eq!(
+            (candidate.slot, candidate.order, candidate.weight),
+            (slot, order, weight)
+        );
+        assert!(std::ptr::eq(candidate.logical.compiled(), &backends[slot]));
+        assert!(candidate.model.is_none());
+        if slot == 2 {
+            assert_eq!(candidate.backend_key, "tenant-b/missing");
+            assert!(candidate.backend.is_none());
+            assert!(candidate.credential_outliers.is_empty());
+        } else {
+            assert_eq!(candidate.backend_key, "tenant-b/provider");
+            assert!(Arc::ptr_eq(candidate.backend.as_ref().unwrap(), &runtime));
+            assert_eq!(candidate.credential_outliers.len(), 1);
+            assert!(candidate.credential_outliers[0].is_some());
+        }
+    }
+}
+
+#[test]
+fn plan_candidates_allocate_only_retained_storage_for_sparse_and_full_routes() {
+    use crate::ai::routing::candidate::MAX_AI_ROUTE_CANDIDATES;
+    use crate::test_allocation_counter::count_allocation_stats;
+
+    let snapshot = native_admission_store().snapshot();
+    let policies = BackendTrafficPolicyStore::new().snapshot();
+    let provider = compiled_ai_backend(None);
+    let service = compiled_service_backend(0);
+    for count in [1, MAX_AI_ROUTE_CANDIDATES] {
+        let backends: Arc<[CompiledBackend]> = (0..MAX_AI_ROUTE_CANDIDATES)
+            .map(|slot| {
+                let backend = if slot < count { &provider } else { &service };
+                compile_http_backend_fixture(
+                    backend.schema().clone(),
+                    "tenant-a",
+                    slot,
+                    Arc::new(PluginRuntime::new()),
+                )
+            })
+            .collect();
+        let weights = backends
+            .iter()
+            .map(|backend| backend.schema().weight.unwrap())
+            .collect::<Vec<_>>();
+        let build = || build_plan_candidates(&backends, &weights, &snapshot, &policies, None);
+        drop(build()); // Warm the global TLS policy lookup before measuring the planner.
+        let (candidates, stats) = count_allocation_stats(build);
+        assert_eq!(candidates.len(), count);
+        assert_eq!(candidates.capacity(), count);
+        // One plan vector plus one owned key and one single-credential vector per candidate.
+        assert_eq!(stats.calls, 1 + 2 * count);
+        let retained = std::mem::size_of_val(candidates.as_slice())
+            + candidates
+                .iter()
+                .map(|candidate| {
+                    candidate.backend_key.len() + std::mem::size_of_val(candidate.credential_outliers.as_slice())
+                })
+                .sum::<usize>();
+        assert_eq!(stats.requested_bytes, retained);
+    }
 }
 
 #[test]

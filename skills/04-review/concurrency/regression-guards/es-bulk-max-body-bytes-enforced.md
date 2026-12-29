@@ -49,6 +49,12 @@ comparison, not a throughput or network benchmark.
 successive subset selections. Test builds check encoded length against the
 computed byte count on each attempt.
 
+For IMPROVE-GATEWAY-05, `cargo test -p edgion-gateway --lib elasticsearch`
+passed 73 tests. The four-body fixture recorded 19 allocation calls for
+the reference pattern and 11 for prepared batches with identical bytes.
+The standalone `run_es_test.sh --no-build` passed all 68 checks against the
+freshly built binaries, observing 10 documents with `maxBodyBytes: 256`.
+
 Revisit if actions vary per document, framing changes, or response
 classification can return unordered, duplicate or uncorrelated positions.
 

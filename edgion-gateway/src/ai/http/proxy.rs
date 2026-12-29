@@ -21,11 +21,15 @@ use crate::ai::routing::model_router::{ModelRouteDecision, ModelRouteTable};
 use crate::ai::runtime::attempt::{AttemptScheduler, MAX_AI_ROUTE_RETRIES};
 use crate::ai::{
     get_adaptive_telemetry_store, global_ai_backend_store, AdaptiveTelemetryKey, AdaptiveTelemetryStore, AiAttemptPlan,
-    AiBackendStore, AiCandidateModel, AiPlanCandidate, AiPlanError, AiProxyError, ReadyAiAttemptPlan,
+    AiBackendSnapshot, AiBackendStore, AiCandidateModel, AiPlanCandidate, AiPlanError, AiProxyError,
+    ReadyAiAttemptPlan,
 };
-use crate::backends::policy::backend_traffic::get_backend_traffic_policy_store;
+use crate::backends::policy::backend_traffic::{get_backend_traffic_policy_store, BackendTrafficPolicySnapshot};
+use crate::backends::policy::{ancestor_admitted, query_backend_tls_policy_for_logical_backend};
 use crate::backends::runtime::CompiledBackendTarget;
+use crate::backends::LogicalBackendHandle;
 use crate::plugins::runtime::{PluginLog, PluginSession, RequestFilter};
+use crate::routes::http::match_unit::CompiledBackend;
 
 const DEFAULT_MAXIMUM_REQUEST_DURATION: Duration = Duration::from_secs(300);
 
@@ -137,6 +141,69 @@ fn encode_model_list(visible: Vec<String>) -> serde_json::Result<Vec<u8>> {
         })
         .collect();
     serde_json::to_vec(&ModelList { data, object: "list" })
+}
+
+fn build_plan_candidates(
+    backends: &Arc<[CompiledBackend]>,
+    weights: &[i32],
+    snapshot: &AiBackendSnapshot,
+    policy_snapshot: &BackendTrafficPolicySnapshot,
+    gateway_key: Option<&str>,
+) -> Vec<AiPlanCandidate> {
+    // Size the retained plan by permitted slots, including missing runtimes and zero weights.
+    let capacity = backends
+        .iter()
+        .filter(|backend| backend.is_permitted_ai_backend())
+        .count();
+    let mut candidates = Vec::with_capacity(capacity);
+    for (index, compiled) in backends.iter().enumerate() {
+        let Some((slot, _, backend_key)) = ai_candidate_spec(compiled) else {
+            continue;
+        };
+        let Some(logical) = LogicalBackendHandle::new(Arc::clone(backends), index) else {
+            continue;
+        };
+        let weight = weights.get(slot).copied().unwrap_or(0);
+        let backend = snapshot.get_by_key(backend_key);
+        let target = logical.policy_target_key();
+        let effective_policy = target.and_then(|target| policy_snapshot.get_effective(target));
+        let backend_tls_policy = query_backend_tls_policy_for_logical_backend(&logical);
+        let outlier_generation = effective_policy
+            .as_ref()
+            .and_then(|policy| policy.ai_credential_outlier.clone())
+            .or_else(|| target.and_then(|target| snapshot.credential_outlier_handle(target)));
+        let credential_outliers = backend
+            .as_ref()
+            .map(|backend| {
+                backend
+                    .credential_pool
+                    .credentials
+                    .iter()
+                    .map(|credential| {
+                        outlier_generation
+                            .as_ref()
+                            .and_then(|generation| generation.capture(&credential.name))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let policy_ancestor_admitted = ancestor_admitted(&backend_tls_policy, effective_policy.as_deref(), gateway_key);
+        candidates.push(AiPlanCandidate {
+            policy_ancestor_admitted,
+            logical,
+            slot,
+            order: u8::try_from(candidates.len()).expect("invalid_weight_gate bounds the route to 16 slots"),
+            weight,
+            backend_key: backend_key.to_owned(),
+            backend,
+            model: None,
+            effective_policy,
+            backend_tls_policy,
+            adaptive: None,
+            credential_outliers,
+        });
+    }
+    candidates
 }
 
 fn unknown_model_passthrough_allowed<'a>(
@@ -478,82 +545,25 @@ impl AiProxy {
         let policy_store = get_backend_traffic_policy_store();
         let policy_snapshot = policy_store.snapshot();
         let adaptive_store = get_adaptive_telemetry_store();
-        let candidate_specs: Vec<_> = backends
-            .iter()
-            .enumerate()
-            .filter_map(|(index, backend)| {
-                let (slot, _, key) = ai_candidate_spec(backend)?;
-                let logical = crate::backends::LogicalBackendHandle::new(Arc::clone(&backends), index)?;
-                Some((logical, slot, weights.get(slot).copied().unwrap_or(0), key))
-            })
-            .collect();
+        let mut candidates = build_plan_candidates(
+            &backends,
+            &weights,
+            &snapshot,
+            &policy_snapshot,
+            session
+                .ctx()
+                .gateway_info
+                .as_deref()
+                .map(|gateway| gateway.gateway_key()),
+        );
         drop(weights);
-        let resolved = snapshot.get_many_by_key(candidate_specs.iter().map(|(_, _, _, key)| *key));
         let passthrough_allowed = unknown_model_passthrough_allowed(
             rewrite_requires_canonical,
             self.config.on_unknown_model,
-            candidate_specs
+            candidates
                 .iter()
-                .zip(&resolved)
-                .map(|((_, _, weight, _), backend)| (*weight, backend.as_deref())),
+                .map(|candidate| (candidate.weight, candidate.backend.as_deref())),
         );
-        let mut candidates = candidate_specs
-            .into_iter()
-            .zip(resolved)
-            .enumerate()
-            .map(|(order, ((logical, slot, weight, backend_key), backend))| {
-                let target = logical.policy_target_key();
-                let effective_policy = target.as_ref().and_then(|target| policy_snapshot.get_effective(target));
-                let backend_tls_policy =
-                    crate::backends::policy::query_backend_tls_policy_for_logical_backend(&logical);
-                let outlier_generation = effective_policy
-                    .as_ref()
-                    .and_then(|policy| policy.ai_credential_outlier.clone())
-                    .or_else(|| {
-                        target
-                            .as_ref()
-                            .and_then(|target| snapshot.credential_outlier_handle(target))
-                    });
-                let credential_outliers = backend
-                    .as_ref()
-                    .map(|backend| {
-                        backend
-                            .credential_pool
-                            .credentials
-                            .iter()
-                            .map(|credential| {
-                                outlier_generation
-                                    .as_ref()
-                                    .and_then(|generation| generation.capture(&credential.name))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let policy_ancestor_admitted = crate::backends::policy::ancestor_admitted(
-                    &backend_tls_policy,
-                    effective_policy.as_deref(),
-                    session
-                        .ctx()
-                        .gateway_info
-                        .as_deref()
-                        .map(|gateway| gateway.gateway_key()),
-                );
-                AiPlanCandidate {
-                    policy_ancestor_admitted,
-                    logical,
-                    slot,
-                    order: u8::try_from(order).expect("AI route candidates are bounded before body read"),
-                    weight,
-                    backend_key: backend_key.to_owned(),
-                    backend,
-                    model: None,
-                    effective_policy,
-                    backend_tls_policy,
-                    adaptive: None,
-                    credential_outliers,
-                }
-            })
-            .collect::<Vec<_>>();
         if rewrite_requires_canonical
             && !candidates.iter().any(|candidate| {
                 candidate.weight > 0
