@@ -1,21 +1,78 @@
 use super::*;
-use edgion_resources::sensitive::{init_sensitive, SensitiveMaskConfig, SensitiveMode};
+use crate::link_sys::DataSender;
+use crate::observe::AccessLogger;
+use crate::{LogLabels, MatchedInfo, Rsc};
+use edgion_resources::resources::gateway::GatewayTlsMode;
+use edgion_resources::sensitive::{apply_sensitive, init_sensitive, SensitiveMaskConfig, SensitiveMode};
 use pingora_core::upstreams::peer::BasicPeer;
 use proxy::TlsUpstreamInfo;
 use serde_json::Value;
 
-pub(super) fn assert_log_modes(test_name: &str, listener: impl Fn(&TlsContext) -> Value) {
+struct Capture(std::sync::mpsc::Sender<String>);
+
+#[async_trait::async_trait]
+impl DataSender<String> for Capture {
+    async fn init(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn healthy(&self) -> bool {
+        true
+    }
+
+    async fn send(&self, data: String) -> anyhow::Result<()> {
+        self.0.send(data)?;
+        Ok(())
+    }
+
+    fn name(&self) -> &str {
+        "tls-listener-test"
+    }
+}
+
+// Preserve the old Value projection as an independent byte-order oracle.
+fn previous_record(ctx: &TlsContext, mode: GatewayTlsMode) -> String {
+    let mut value = serde_json::json!({
+        "ts": ctx.ts,
+        "listener_port": ctx.listener_port,
+        "direct_peer_ip": apply_sensitive(&ctx.direct_peer_ip, str::to_owned),
+        "direct_peer_port": ctx.direct_peer_port,
+        "remote_ip": apply_sensitive(&ctx.remote_ip, str::to_owned),
+        "remote_port": ctx.remote_port,
+        "sni": &ctx.sni,
+        "end_time": ctx.end_time,
+        "upstream_info": &ctx.upstream_info,
+        "log": &ctx.log,
+        "err_log": &ctx.err_log,
+        "status": ctx.status,
+    });
+    match mode {
+        GatewayTlsMode::Passthrough => value["mode"] = "passthrough".into(),
+        GatewayTlsMode::Terminate => value["tls_id"] = serde_json::json!(&ctx.tls_id),
+    }
+    value.to_string()
+}
+
+pub(super) fn assert_log_modes(
+    test_name: &str,
+    proxy_mode: GatewayTlsMode,
+    disconnect: impl AsyncFn(&mut TlsContext, bool, Arc<AccessLogger>),
+) {
     const CHILD: &str = "EDGION_TLS_ADDRESS_LOG_CHILD";
     let exact_test_name = test_name.strip_prefix("edgion_gateway::").unwrap();
     let (test_module, test_name) = exact_test_name.rsplit_once("::").unwrap();
     for mode in ["off", "replace", "wrap"] {
         crate::test_subprocess::assert_in_subprocess(test_module, test_name, CHILD, mode, || {
-            assert_log_mode(mode, &listener);
+            assert_log_mode(mode, proxy_mode, &disconnect);
         });
     }
 }
 
-fn assert_log_mode(mode: &str, listener: &impl Fn(&TlsContext) -> Value) {
+fn assert_log_mode(
+    mode: &str,
+    proxy_mode: GatewayTlsMode,
+    disconnect: &impl AsyncFn(&mut TlsContext, bool, Arc<AccessLogger>),
+) {
     let mode = match mode {
         "off" => SensitiveMode::Off,
         "replace" => SensitiveMode::Replace,
@@ -28,6 +85,47 @@ fn assert_log_mode(mode: &str, listener: &impl Fn(&TlsContext) -> Value) {
         wrap_prefix: "<mask>".into(),
         wrap_suffix: "</mask>".into(),
     });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut logger = AccessLogger::new();
+    logger.register(Box::new(Capture(tx)));
+    let logger = Arc::new(logger);
+    let mut empty = TlsContext::new(443, "192.0.2.1".into(), 1234, "198.51.100.2".into(), 5678);
+    runtime.block_on(disconnect(&mut empty, false, logger.clone()));
+    assert!(empty.end_time.is_none());
+    assert!(rx.try_recv().is_err());
+    // No global logger is installed in the child. In Wrap mode any accidental
+    // listener serialization here would re-enter the occupied masking buffer.
+    apply_sensitive("guard", |_| {
+        runtime.block_on(disconnect(&mut empty, true, Arc::new(AccessLogger::new())));
+    });
+    assert!(empty.end_time.is_some());
+
+    let listener = |ctx: &TlsContext| -> Value {
+        let mut record = ctx.clone();
+        record.end_time = None;
+        runtime.block_on(disconnect(&mut record, true, logger.clone()));
+        assert!(record.end_time.is_some());
+        let payload = rx.try_recv().expect("missing listener record");
+        assert!(rx.try_recv().is_err(), "duplicate listener record");
+        assert_eq!(payload, previous_record(&record, proxy_mode));
+        serde_json::from_str(&payload).unwrap()
+    };
+    let local = listener(&empty);
+    assert_eq!(local["upstream_info"], serde_json::json!([]));
+    match proxy_mode {
+        GatewayTlsMode::Passthrough => {
+            assert_eq!(local["mode"], "passthrough");
+            assert!(local.get("tls_id").is_none());
+        }
+        GatewayTlsMode::Terminate => {
+            assert_eq!(local.get("tls_id"), Some(&Value::Null));
+            assert!(local.get("mode").is_none());
+        }
+    }
     // SslLogger serializes this handshake metadata directly. Its SNI and
     // nonsensitive diagnostics are intentionally outside address masking.
     let mut meta = crate::TlsConnMeta {
@@ -82,7 +180,10 @@ fn assert_log_mode(mode: &str, listener: &impl Fn(&TlsContext) -> Value) {
                 format!("<mask>{ip}</mask>")
             }
         };
-        let mut ctx = TlsContext::new(443, "192.0.2.1".into(), 1234, "192.0.2.1".into(), 1234);
+        let mut ctx = empty.clone();
+        ctx.tls_id = Some("conn-42".into());
+        ctx.status = Some("RefDenied");
+        ctx.is_mtls = true;
         ctx.sni = Some("public.example.com".into());
         ctx.err_log = Some(diagnostic.clone());
         ctx.push_log(&format!("retry 1/2: {diagnostic}"));
@@ -109,6 +210,23 @@ fn assert_log_mode(mode: &str, listener: &impl Fn(&TlsContext) -> Value) {
         }
         assert_eq!(ctx.upstream_info[0].addr.as_deref(), Some(ip.as_str()));
         assert_eq!(ctx.sni.as_deref(), Some("public.example.com"));
+        let labels = LogLabels::from_resolved(Arc::new([("env".into(), "test".into())].into()));
+        ctx.upstream_info.push(TlsUpstreamInfo {
+            backend: Some(MatchedInfo {
+                rsc: Rsc::new("Service", "default", "api").with_labels(Some(labels)),
+                section: Some("https".into()),
+                sv: 42,
+            }),
+            bytes_sent: 17,
+            bytes_received: 31,
+            connect_time: Some(123),
+            connection_established: true,
+            proxy_protocol_sent: true,
+            ..ctx.upstream_info[0].clone()
+        });
+        let repeated = listener(&ctx);
+        assert_eq!(repeated["upstream_info"][1]["addr"], expected_ip);
+        assert_eq!(repeated["upstream_info"][1]["backend"]["rsc"]["name"], "api");
         // Short retry entries must survive the byte cap and must not be masked twice.
         let short = format_connect_error(
             address,

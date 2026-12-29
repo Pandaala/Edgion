@@ -43,7 +43,7 @@ before applying a decision to current code.
 - [Allowed SAN regex case mode](regression-guards/allowed-san-regex-case-mode.md)
 - [tls-01 — Allowed SAN matcher prepared at publication](regression-guards/allowed-san-publication-prepared-matcher.md)
 - [Downstream TLS offload budget and cancellation](regression-guards/downstream-handshake-offload-budget-and-cancellation.md)
-- [TLS log backend-address masking and plaintext SNI scope](regression-guards/tls-log-address-redaction.md)
+- [TLS listener serialization, address masking and plaintext SNI](regression-guards/tls-log-address-redaction.md)
 
 - [TLSRoute stage isolation and explicit empty configuration](regression-guards/tls-route-stage-isolation.md)
 - [Gateway backend client identity does not select TLS](regression-guards/backend-client-identity-tls-selection.md)

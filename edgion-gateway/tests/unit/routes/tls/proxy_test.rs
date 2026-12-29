@@ -9,7 +9,19 @@ use std::task::{Context, Poll};
 fn tls_log_masks_only_backend_addresses() {
     super::super::sensitive_log_tests::assert_log_modes(
         concat!(module_path!(), "::tls_log_masks_only_backend_addresses"),
-        EdgionTlsTcpProxy::listener_log_entry,
+        GatewayTlsMode::Terminate,
+        async |ctx, enabled, access_logger| {
+            let listener_key = ListenerKey::new("0.0.0.0:443".parse().unwrap(), "TLS");
+            let proxy = EdgionTlsTcpProxy {
+                listener_port: 443,
+                tls_route_manager: Arc::new(TlsRouteManager::new(listener_key.clone())),
+                listener_key,
+                access_logger,
+                egc: crate::config::bind_gateway_config(None),
+                connector: TransportConnector::new(None),
+            };
+            proxy.log_disconnect(ctx, enabled).await;
+        },
     );
 }
 

@@ -15,7 +15,6 @@ use pingora_core::upstreams::peer::BasicPeer;
 
 use crate::backends::validate_endpoint_backend_addr;
 use crate::config::ResolvedGatewayConfig;
-use crate::observe::log_tls;
 use crate::observe::logs::LogBuffer;
 use crate::observe::AccessLogger;
 use crate::routes::common::UNSAFE_UPSTREAM_ADDRESS_LOG;
@@ -25,6 +24,7 @@ use crate::routes::tls::TlsRouteManager;
 use crate::routes::tls::TlsRouteUnit;
 use crate::util::proxy_protocol::ProxyProtocolV2Builder;
 use crate::{MatchedInfo, Rsc, TlsConnMeta};
+use edgion_resources::resources::gateway::GatewayTlsMode;
 use edgion_resources::{ListenerKey, ResourceMeta};
 use serde::Serialize;
 
@@ -454,41 +454,7 @@ impl EdgionTlsTcpProxy {
 
     /// Log connection disconnection event
     async fn log_disconnect(&self, ctx: &mut TlsContext, enabled: bool) {
-        if !enabled {
-            return;
-        }
-        ctx.end_time = Some(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as i64,
-        );
-        log_tls(ctx).await;
-
-        // Also emit to the per-listener access logger
-        if self.access_logger.sender_count() != 0 {
-            self.access_logger.send(Self::listener_log_entry(ctx).to_string()).await;
-        }
-    }
-
-    fn listener_log_entry(ctx: &TlsContext) -> serde_json::Value {
-        let direct_peer_ip = edgion_resources::sensitive::apply_sensitive(&ctx.direct_peer_ip, str::to_owned);
-        let remote_ip = edgion_resources::sensitive::apply_sensitive(&ctx.remote_ip, str::to_owned);
-        serde_json::json!({
-            "ts": ctx.ts,
-            "listener_port": ctx.listener_port,
-            "direct_peer_ip": direct_peer_ip,
-            "direct_peer_port": ctx.direct_peer_port,
-            "remote_ip": remote_ip,
-            "remote_port": ctx.remote_port,
-            "tls_id": &ctx.tls_id,
-            "sni": &ctx.sni,
-            "end_time": ctx.end_time,
-            "upstream_info": &ctx.upstream_info,
-            "log": &ctx.log,
-            "err_log": &ctx.err_log,
-            "status": ctx.status,
-        })
+        super::listener_log::log_disconnect(ctx, enabled, &self.access_logger, GatewayTlsMode::Terminate).await;
     }
 }
 

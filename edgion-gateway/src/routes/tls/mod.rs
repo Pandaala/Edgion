@@ -18,6 +18,7 @@ mod route_unit;
 mod routes_mgr;
 
 // TLS proxy modules
+mod listener_log;
 pub mod passthrough_proxy;
 pub mod proxy;
 pub mod sni_parser;
