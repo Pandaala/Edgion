@@ -882,26 +882,89 @@ fn changes_body_length_tracks_every_precondition_the_terminate_gate_checks() {
 
 #[test]
 fn openai_incremental_quota_counts_only_semantic_output_deltas() {
-    let units = |json: &[u8]| {
-        let value: serde_json::Value = serde_json::from_slice(json).unwrap();
-        approximate_openai_output_units(&value)
+    for (json, units, chars, usage) in [
+        (
+            r#"{"choices":[{"delta":{"role":"assistant"}},{"delta":{"content":""}}]}"#,
+            0,
+            0,
+            None,
+        ),
+        (
+            r#"{"choices":[{"delta":{"content":"hello"}},{"delta":{"tool_calls":[{"function":{"arguments":"x"}}]}}]}"#,
+            2,
+            6,
+            None,
+        ),
+        (
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":2}}"#,
+            0,
+            0,
+            Some(chat_usage(1, 2, 0, 0)),
+        ),
+    ] {
+        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(approximate_openai_output_units(&value), units, "{json}");
+        assert_chat_accounting(json.as_bytes(), usage, units, Some(chars));
+    }
+}
+
+fn chat_usage(input: u64, output: u64, read: u64, write: u64) -> ReportedAiUsage {
+    ReportedAiUsage {
+        input_tokens: input,
+        output_tokens: output,
+        cache_read_input_tokens: read,
+        cache_write_input_tokens: write,
+    }
+}
+
+// A fresh stream per case keeps cumulative high-water marks from masking a bad event.
+fn assert_chat_accounting(json: &[u8], reported: Option<ReportedAiUsage>, units: u64, chars: Option<u64>) {
+    let json = std::str::from_utf8(json).unwrap();
+    let shared = Arc::new(AiUsageShared::default());
+    let quota = Arc::new(QuotaAccumulator::new(100));
+    let mut processor = UsageExtractionProcessor::new_with_quota(shared.clone(), Some(quota.clone()), true, false);
+    let chunk = Bytes::from(format!("data: {json}\n\n"));
+    processor.observe_chunk(&chunk, ResponseStreamKind::Sse, false);
+    assert!(processor.sse.is_idle(), "{json}");
+    assert_eq!(quota.observed_output_for_test(), units, "{json}");
+    assert_eq!(shared.reported_usage(), reported, "{json}");
+    assert_eq!(shared.output_chars(), chars.unwrap_or(0), "{json}");
+    assert_eq!(processor.chat_event_unmeasured, chars.is_none(), "{json}");
+    let snapshot = shared.accounting_snapshot(8, true);
+    let (source, usage) = match (reported, chars) {
+        (Some(value), _) => (GenAiAttemptUsageSource::Reported, Some(value)),
+        (None, Some(n)) => (
+            GenAiAttemptUsageSource::Estimated,
+            Some(chat_usage(8, n.div_ceil(4), 0, 0)),
+        ),
+        (None, None) => (GenAiAttemptUsageSource::Unknown, None),
     };
-    assert_eq!(
-        units(br#"{"choices":[{"delta":{"role":"assistant"}},{"delta":{"content":""}}]}"#),
-        0
-    );
-    assert_eq!(
-        units(
-            br#"{"choices":[{"delta":{"content":"hello"}},{"delta":{"tool_calls":[{"function":{"arguments":"x"}}]}}]}"#
-        ),
-        2
-    );
-    assert_eq!(
-        units(
-            br#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":2}}"#
-        ),
-        0
-    );
+    assert_eq!(snapshot.source, source, "{json}");
+    assert_eq!(snapshot.usage, usage, "{json}");
+}
+
+// Check each raw counter before pair selection and cache normalization can hide a difference.
+fn assert_chat_counters(json: &[u8]) {
+    use crate::ai::protocols::openai::canonical_sse::CanonicalUsageObservation;
+
+    let value: serde_json::Value = serde_json::from_slice(json).unwrap();
+    let usage = &value["usage"];
+    let expected = CanonicalUsageObservation {
+        prompt_tokens: usage["prompt_tokens"].as_u64(),
+        completion_tokens: usage["completion_tokens"].as_u64(),
+        cached_tokens: usage["prompt_tokens_details"]["cached_tokens"].as_u64(),
+        cache_read_input_tokens: usage["cache_read_input_tokens"].as_u64(),
+        cache_creation_input_tokens: usage["cache_creation_input_tokens"].as_u64(),
+    };
+    let json = std::str::from_utf8(json).unwrap();
+    let mut observed = Vec::new();
+    SseDecoder::with_default_limit().feed_records(Bytes::from(format!("data: {json}\n\n")), |record| {
+        if let SseRecordRef::Block { status, event } = record {
+            assert_eq!(status, SseBlockStatus::Data);
+            observed.push(observe_canonical_block(status, &event, true).usage);
+        }
+    });
+    assert_eq!(observed, [expected], "{json}");
 }
 
 fn value_observation_oracle(json: &[u8]) -> Option<UsageEventObservation> {
@@ -934,20 +997,22 @@ fn value_observation_oracle(json: &[u8]) -> Option<UsageEventObservation> {
 
 #[test]
 fn streaming_observer_matches_value_for_tolerant_numeric_and_duplicate_fields() {
-    let cases: &[&[u8]] = &[
-            br#"{"usage":{"prompt_tokens":7,"completion_tokens":9,"prompt_tokens_details":{"cached_tokens":3},"cache_read_input_tokens":2,"cache_creation_input_tokens":1}}"#,
-            br#"{"usage":{"prompt_tokens":null,"completion_tokens":9}}"#,
-            br#"{"usage":{"prompt_tokens":-1,"completion_tokens":9}}"#,
-            br#"{"usage":{"prompt_tokens":1.5,"completion_tokens":9}}"#,
-            br#"{"usage":{"prompt_tokens":18446744073709551616,"completion_tokens":9}}"#,
-            br#"{"usage":{"prompt_tokens":1,"prompt_tokens":"wrong","completion_tokens":9}}"#,
-            br#"{"usage":{"prompt_tokens":"wrong","prompt_tokens":1,"completion_tokens":9}}"#,
-            br#"{"usage":{"prompt_tokens":1,"completion_tokens":2,"cache_read_input_tokens":4,"prompt_tokens_details":{"cached_tokens":5,"cached_tokens":null}}}"#,
-            br#"{"usage":{"prompt_tokens":1,"completion_tokens":2,"cache_read_input_tokens":4,"prompt_tokens_details":false}}"#,
-            br#"{"usage":{"prompt_tokens":1,"completion_tokens":2},"usage":null}"#,
-            br#"{"usage":null,"usage":{"prompt_tokens":1,"completion_tokens":2}}"#,
-        ];
-    for json in cases {
+    let cases: &[(&[u8], Option<ReportedAiUsage>)] = &[
+        (br#"{"usage":{"prompt_tokens":7,"completion_tokens":9,"prompt_tokens_details":{"cached_tokens":3},"cache_read_input_tokens":2,"cache_creation_input_tokens":1}}"#, Some(chat_usage(7, 9, 3, 1))),
+        (br#"{"usage":{"prompt_tokens":null,"completion_tokens":9}}"#, None),
+        (br#"{"usage":{"prompt_tokens":-1,"completion_tokens":9}}"#, None),
+        (br#"{"usage":{"prompt_tokens":1.5,"completion_tokens":9}}"#, None),
+        (br#"{"usage":{"prompt_tokens":18446744073709551616,"completion_tokens":9}}"#, None),
+        (br#"{"usage":{"prompt_tokens":1,"prompt_tokens":"wrong","completion_tokens":9}}"#, None),
+        (br#"{"usage":{"prompt_tokens":"wrong","prompt_tokens":1,"completion_tokens":9}}"#, Some(chat_usage(1, 9, 0, 0))),
+        (br#"{"usage":{"prompt_tokens":1,"completion_tokens":2,"cache_read_input_tokens":4,"prompt_tokens_details":{"cached_tokens":5,"cached_tokens":null}}}"#, Some(chat_usage(1, 2, 0, 0))),
+        (br#"{"usage":{"prompt_tokens":1,"completion_tokens":2,"cache_read_input_tokens":4,"prompt_tokens_details":false}}"#, Some(chat_usage(1, 2, 0, 0))),
+        (br#"{"usage":{"prompt_tokens":1,"completion_tokens":2},"usage":null}"#, None),
+        (br#"{"usage":null,"usage":{"prompt_tokens":1,"completion_tokens":2}}"#, Some(chat_usage(1, 2, 0, 0))),
+    ];
+    for &(json, reported) in cases {
+        assert_chat_counters(json);
+        assert_chat_accounting(json, reported, 0, Some(0));
         assert_eq!(
             observe_openai_streaming_event(json),
             value_observation_oracle(json),
@@ -958,20 +1023,21 @@ fn streaming_observer_matches_value_for_tolerant_numeric_and_duplicate_fields() 
 
 #[test]
 fn streaming_observer_matches_value_for_choice_replacement_and_escapes() {
-    let cases: &[&[u8]] = &[
-            br#"{"choices":[{"delta":{"content":"hello","tool_calls":[{"function":{"arguments":"x"}}]}}]}"#,
-            br#"{"choices":[{"delta":{"content":""}},{"delta":{"tool_calls":[{"function":{"arguments":""}},{"function":{"arguments":"x"}}]}}]}"#,
-            br#"{"choices":[{"delta":{"content":"x","content":null}}]}"#,
-            br#"{"choices":[{"delta":{"content":null,"content":"x"}}]}"#,
-            br#"{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"x","arguments":3}}]}}]}"#,
-            br#"{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"x"},"function":false}]}}]}"#,
-            br#"{"choices":[{"delta":{"content":"x"},"delta":null}]}"#,
-            br#"{"choices":[{"delta":null,"delta":{"content":"x"}}]}"#,
-            br#"{"choices":[{"delta":{"content":"x"}}],"choices":false}"#,
-            br#"{"choices":false,"choices":[{"delta":{"content":"x"}}]}"#,
-            br#"{"cho\u0069ces":[{"del\u0074a":{"cont\u0065nt":"\u20ac"}}]}"#,
-        ];
-    for json in cases {
+    let cases: &[(&[u8], u64, Option<u64>)] = &[
+        (br#"{"choices":[{"delta":{"content":"hello","tool_calls":[{"function":{"arguments":"x"}}]}}]}"#, 1, Some(6)),
+        (br#"{"choices":[{"delta":{"content":""}},{"delta":{"tool_calls":[{"function":{"arguments":""}},{"function":{"arguments":"x"}}]}}]}"#, 1, Some(1)),
+        (br#"{"choices":[{"delta":{"content":"x","content":null}}]}"#, 0, None),
+        (br#"{"choices":[{"delta":{"content":null,"content":"x"}}]}"#, 0, None),
+        (br#"{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"x","arguments":3}}]}}]}"#, 0, None),
+        (br#"{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"x"},"function":false}]}}]}"#, 0, None),
+        (br#"{"choices":[{"delta":{"content":"x"},"delta":null}]}"#, 0, None),
+        (br#"{"choices":[{"delta":null,"delta":{"content":"x"}}]}"#, 0, None),
+        (br#"{"choices":[{"delta":{"content":"x"}}],"choices":false}"#, 0, None),
+        (br#"{"choices":false,"choices":[{"delta":{"content":"x"}}]}"#, 0, None),
+        (br#"{"cho\u0069ces":[{"del\u0074a":{"cont\u0065nt":"\u20ac"}}]}"#, 1, Some(1)),
+    ];
+    for &(json, units, chars) in cases {
+        assert_chat_accounting(json, None, units, chars);
         assert_eq!(
             observe_openai_streaming_event(json),
             value_observation_oracle(json),
@@ -982,10 +1048,9 @@ fn streaming_observer_matches_value_for_choice_replacement_and_escapes() {
 
 #[test]
 fn streaming_observer_counts_at_most_one_unit_per_qualifying_choice() {
-    let observation = observe_openai_streaming_event(
-            br#"{"choices":[{"delta":{"content":"x","tool_calls":[{"function":{"arguments":"a"}},{"function":{"arguments":"b"}}]}},{"delta":{"content":"y"}}]}"#,
-        )
-        .unwrap();
+    let json = br#"{"choices":[{"delta":{"content":"x","tool_calls":[{"function":{"arguments":"a"}},{"function":{"arguments":"b"}}]}},{"delta":{"content":"y"}}]}"#;
+    assert_chat_accounting(json, None, 2, Some(4));
+    let observation = observe_openai_streaming_event(json).unwrap();
     assert_eq!(observation.output_units, 2);
 }
 
@@ -997,16 +1062,25 @@ fn streaming_observer_discards_the_whole_malformed_document() {
         br#"{"choices":[{"delta":{"content":"x"}}]} trailing"#,
     ] {
         assert_eq!(observe_openai_streaming_event(json), None);
+        assert_chat_accounting(json, None, 0, None);
     }
 }
 
 #[test]
 fn streaming_observer_bounded_cross_product_matches_value_oracle() {
     let numeric_values = ["0", "17", "null", "-1", "1.25", "18446744073709551616", "{}", "[]"];
-    let string_values = [r#"""#, r#""x""#, r#""\u20ac""#, "null", "7", "{}", "[]"];
+    // Keep the legacy lone quote (malformed JSON) and exercise a valid empty string too.
+    let string_values = [r#"""#, r#""""#, r#""x""#, r#""\u20ac""#, "null", "7", "{}", "[]"];
     for prompt in numeric_values {
         for completion in numeric_values {
             let json = format!(r#"{{"usage":{{"prompt_tokens":{prompt},"completion_tokens":{completion}}}}}"#);
+            let reported = prompt
+                .parse::<u64>()
+                .ok()
+                .zip(completion.parse::<u64>().ok())
+                .map(|(input, output)| chat_usage(input, output, 0, 0));
+            assert_chat_counters(json.as_bytes());
+            assert_chat_accounting(json.as_bytes(), reported, 0, Some(0));
             assert_eq!(
                 observe_openai_streaming_event(json.as_bytes()),
                 value_observation_oracle(json.as_bytes()),
@@ -1019,6 +1093,20 @@ fn streaming_observer_bounded_cross_product_matches_value_oracle() {
             let json = format!(
                 r#"{{"choices":[{{"delta":{{"content":{content},"tool_calls":[{{"function":{{"arguments":{arguments}}}}}]}}}}]}}"#
             );
+            let scalar_count = |token| match token {
+                r#""""# => Some(0),
+                r#""x""# | r#""\u20ac""# => Some(1),
+                _ => None,
+            };
+            let text = scalar_count(content);
+            let args = scalar_count(arguments);
+            let malformed = content == "\"" || arguments == "\"";
+            let units = u64::from(!malformed && (text == Some(1) || args == Some(1)));
+            // A null content delta is empty. Tool arguments must be strings.
+            let chars = if content == "null" { Some(0) } else { text }
+                .zip(args)
+                .map(|(a, b)| a + b);
+            assert_chat_accounting(json.as_bytes(), None, units, chars);
             assert_eq!(
                 observe_openai_streaming_event(json.as_bytes()),
                 value_observation_oracle(json.as_bytes()),
@@ -1026,6 +1114,76 @@ fn streaming_observer_bounded_cross_product_matches_value_oracle() {
             );
         }
     }
+}
+
+#[test]
+fn chat_duplicate_counters_replace_values_before_cache_normalization() {
+    for (json, read) in [
+        (
+            r#"{"usage":{"prompt_tokens":8,"completion_tokens":2,"cache_read_input_tokens":4,"prompt_tokens_details":{"cached_tokens":5,"cached_tokens":null}}}"#,
+            4,
+        ),
+        (
+            r#"{"usage":{"prompt_tokens":8,"completion_tokens":2,"cache_read_input_tokens":4,"prompt_tokens_details":false}}"#,
+            4,
+        ),
+        (
+            r#"{"usage":{"prompt_tokens":8,"completion_tokens":0,"completion_tok\u0065ns":2,"prompt_tokens_details":{"cached_tokens":5},"prompt_tokens_details":{"cached_tokens":3}}}"#,
+            3,
+        ),
+    ] {
+        assert_chat_counters(json.as_bytes());
+        assert_chat_accounting(json.as_bytes(), Some(chat_usage(8, 2, read, 0)), 0, Some(0));
+    }
+}
+
+#[test]
+fn chat_ambiguous_paths_exclude_only_their_units_but_prevent_event_estimation() {
+    for (json, units) in [
+        (
+            r#"{"choices":[{"index":0,"delta":{"content":null,"cont\u0065nt":"x"}}]}"#,
+            0,
+        ),
+        (
+            r#"{"choices":[{"delta":{"tool_calls":null,"tool_calls":[{"function":{"arguments":"x"}}]}}]}"#,
+            0,
+        ),
+        (
+            r#"{"choices":[{"delta":{"tool_calls":[{"function":null,"function":{"arguments":"x"}}]}}]}"#,
+            0,
+        ),
+        (
+            r#"{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":null,"arguments":"x"}}]}}]}"#,
+            0,
+        ),
+        (
+            r#"{"choices":[{"delta":{"content":"x","content":"y","tool_calls":[{"function":{"arguments":"a"}}]}},{"delta":{"content":"b"}}]}"#,
+            2,
+        ),
+        (
+            r#"{"choices":[{"delta":{"content":"x","reasoning_content":"a","reasoning_content":"b"}}]}"#,
+            1,
+        ),
+        (
+            r#"{"choices":[{"delta":null,"delta":{"content":"x"}},{"delta":{"content":"y"}}]}"#,
+            1,
+        ),
+    ] {
+        assert_chat_accounting(json.as_bytes(), None, units, None);
+    }
+    assert_chat_accounting(
+        br#"{"choices":[],"choices":[{"delta":{"content":"x"}}],"usage":{"prompt_tokens":7,"completion_tokens":9}}"#,
+        Some(chat_usage(7, 9, 0, 0)),
+        0,
+        None,
+    );
+    // Index ambiguity affects fragment addressing only.
+    assert_chat_accounting(
+        br#"{"choices":[{"index":0,"index":1,"delta":{"content":"x"}}]}"#,
+        None,
+        1,
+        Some(1),
+    );
 }
 
 #[tokio::test]
