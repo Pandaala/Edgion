@@ -32,8 +32,37 @@ matching. Independent outbound clients retain hostname verification plus pins.
 The BoringSSL hook runs after the handshake. It gates HTTP dispatch and does
 not provide a handshake-time rejection guarantee. Pingora can pool an HTTP/2
 connection before the request callback. A failed identity result still blocks
-dispatch on reuse. [Recovery after certificate replacement](../../../../tasks/todo/backend-san-h2-recovery.md)
-needs separate live verification.
+dispatch on reuse. Keep this per-assignment check even when the connector
+retires a rejected connection, as other streams may already be assigned.
+
+### HTTP/2 recovery after certificate rotation
+
+The gw-infra2-01 follow-up (`backend-san-h2-recovery`) reproduced delayed
+recovery with Edgion `f0b0d79cb` and locked Pingora `9eb88ed`. The H2 proxy
+released a live connection after `connected_to_upstream` returned
+`InvalidCert`. Rotating the origin certificate alone leaves the pool key
+and the old handshake digest unchanged.
+
+On 2026-12-29 a local BoringSSL Gateway and Controller used one H2 origin,
+two leaves from one trusted CA, fixed SNI and an explicit DNS SAN. After
+rotation to the matching leaf, all 25 probes over 6.38 seconds returned
+500 with `BackendTlsSanValidationFailed`. The rejected connection received
+zero application requests. After traffic stopped, the three-second test
+idle timeout expired and the next probe succeeded. H1 recovered on the
+first post-rotation probe.
+
+An isolated build of the same Edgion revision with only the H2 runtime
+change on top of `9eb88ed` called `mark_shutdown()` on the rejected
+connection before release. The initial mismatch still returned 500 with
+zero origin requests. The first H2 probe after rotation succeeded at
+265 ms including a 250 ms probe interval. The new connection served streams
+1, 3 and 5. H1 again recovered on the first probe. A matching SAN on an
+untrusted self-signed leaf failed during the handshake with no dispatch.
+These are local results, pending adoption in the locked build.
+
+Track [adoption of the fork fix](../../../../tasks/block/adopt-pingora-h2-certificate-rejection.md)
+separately. Recheck rotation when the locked H2 hook, shutdown handling or
+pool selection changes.
 
 ## Verification and re-evaluation
 
