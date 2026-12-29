@@ -76,6 +76,11 @@ raw duplicates before typed decoding; direct-decoder guarantees do not apply to
 keys already erased by that boundary.
 
 Local `waf tags` validates typed bundle envelopes and bounded serialized inputs.
+YAML-06 requires the same string-key checks as Controller resources and CLI
+diff. Preserve distinct label names such as `0x10` and `16`, reject duplicate
+projected names even when only one is quoted, and retain typed metadata.
+Recheck local inspection, dynamic apply and load validation after parser
+changes. Standalone rule selection keeps its own strict typed decoding.
 Tag queries identify semantic inventory; selected/excluded queries distinguish
 semantic plans from compiled membership. Failed/incomplete inventory uses unknown
 counts, not misleading zeros. Full inventory can coexist with failed compilation.

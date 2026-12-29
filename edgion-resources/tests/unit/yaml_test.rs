@@ -46,6 +46,25 @@ fn manifest_checks_mapping_keys_as_written() {
 }
 
 #[test]
+fn manifest_integer_range_follows_scalar_tag_resolution() {
+    let huge = "18446744073709551617";
+    for tag in ["!Count", "!<tag:example.org,2026:count>"] {
+        assert!(document(&format!("id: {tag} {huge}")).is_err());
+        assert!(document(&format!("id: {tag} -9223372036854775809")).is_err());
+        assert_eq!(document(&format!("id: {tag} 42")).unwrap()["id"], 42);
+        assert_eq!(document(&format!("id: {tag} '{huge}'")).unwrap()["id"], huge);
+    }
+    for tag in ["!", "!!str", "!str", "!!binary", "!<tag:yaml.org,2002:str>"] {
+        assert_eq!(document(&format!("id: {tag} {huge}")).unwrap()["id"], huge);
+    }
+    for tag in ["!!float", "!float", "!<tag:yaml.org,2002:float>"] {
+        assert!(document(&format!("id: {tag} {huge}")).unwrap()["id"].is_f64());
+    }
+    assert!(document(&format!("!Count {huge}: key")).is_ok());
+    assert!(document(&format!("&key !Count {huge}: *key")).is_err());
+}
+
+#[test]
 fn duplicate_keys_and_extra_documents_fail_without_source_diagnostics() {
     for input in [
         "token: private-sentinel\ntoken: other",

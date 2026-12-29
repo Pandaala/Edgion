@@ -22,6 +22,8 @@ gateway:
 # emits a startup ERROR log with the full field path and action="ignored". Existing strict subtrees
 # (including geoip, request_mirror, and access_log_options) still reject
 # unknown fields and abort startup.
+# An unknown setting such as future_limit: .inf is still ignored. Known numeric
+# settings such as server.threads and duration buckets reject nonfinite values.
 
 # ─── gRPC channel security (REQUIRED) ─────────────────────────────
 # Omitting this section makes the Gateway REFUSE TO START. Pick exactly one of the

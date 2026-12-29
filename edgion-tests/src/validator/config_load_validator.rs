@@ -266,8 +266,8 @@ fn extract_metadata(path: &Path, content: &str) -> Result<ConfigFile, String> {
     }
 
     // Parse YAML
-    let value: serde_json::Value =
-        edgion_resources::yaml::from_str(content).map_err(|e| format!("YAML parse error: {}", e))?;
+    let value =
+        edgion_resources::yaml::document(content).map_err(|error| edgion_resources::yaml::diagnostic(&error))?;
 
     // Extract kind
     let kind = value
@@ -511,3 +511,7 @@ async fn main() {
         process::exit(0);
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/validator/config_load_validator_test.rs"]
+mod tests;

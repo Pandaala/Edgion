@@ -214,6 +214,7 @@ async fn integer_overflow_fails_before_source_reads_without_rounding_to_float() 
         "18446744073709551617",
         "-9223372036854775809",
         "0x10000000000000000",
+        "!Count 18446744073709551617",
     ] {
         let input = format!("{prefix}{{private-key: [{number}]}}");
         assert_failure(run(&server.uri(), &[&input], &["--token", "diff-token"]).await);

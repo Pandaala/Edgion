@@ -21,6 +21,8 @@ gateway:
 # 为便于平滑发布，进程 YAML 中的普通未知字段会被忽略，但 Gateway 会输出包含完整字段路径及
 # action="ignored"、级别为 ERROR 的启动日志。已有的严格子结构（包括 geoip、
 # request_mirror 和 access_log_options）仍会拒绝未知字段并中止启动。
+# 普通未知字段如 future_limit: .inf 仍会被忽略。server.threads 和请求耗时直方图的
+# 分桶边界等已知数值字段不接受无穷大或非数值 NaN。
 
 # ─── gRPC 通道安全（必填）─────────────────────────────────────────
 # 省略此段会导致 Gateway 拒绝启动。必须从下面三个选项中选择其一，

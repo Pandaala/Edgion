@@ -133,7 +133,8 @@ async fn apply_document(client: &EdgionClient, file: &Path, content: &str) -> Re
         .as_deref()
         .context("Missing 'metadata.name' field in resource")?;
     let namespace = metadata.namespace.as_deref();
-    let document: serde_json::Value = edgion_resources::yaml::from_str(content)
+    let document = edgion_resources::yaml::document(content)
+        .map_err(|error| anyhow::anyhow!(edgion_resources::yaml::diagnostic(&error)))
         .with_context(|| format!("Failed to parse YAML from {}", file.display()))?;
 
     let exists = match client.get(&kind, namespace, name).await {
@@ -243,7 +244,8 @@ mod tests {
         let client = EdgionClient::new(TargetType::Center, Some(server.uri()), None, &ServerTrust::System).unwrap();
         let source = Path::new("rendered-consumers.yaml");
         let yaml = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: first, namespace: test}\ndata: {token: secret-first}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: second, namespace: test}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: third, namespace: test}\n";
-        let error = apply_yaml_documents(&client, source, yaml)
+        let yaml = yaml.replace("name: first,", "name: first, labels: {0X10: hex, 16: decimal},");
+        let error = apply_yaml_documents(&client, source, &yaml)
             .await
             .unwrap_err()
             .to_string();
@@ -257,6 +259,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(posts.len(), 2);
         assert!(String::from_utf8_lossy(&posts[0].body).contains("name: first"));
+        assert!(String::from_utf8_lossy(&posts[0].body).contains("0X10: hex, 16: decimal"));
         assert!(String::from_utf8_lossy(&posts[1].body).contains("name: second"));
         assert!(!requests
             .iter()

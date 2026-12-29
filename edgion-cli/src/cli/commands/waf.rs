@@ -27,8 +27,12 @@ struct LocalBundleEnvelope {
 }
 
 fn decode_local_bundle(bytes: &[u8]) -> Result<EdgionConfigData> {
-    let input: LocalBundleEnvelope = edgion_resources::yaml::from_slice(bytes)
-        .map_err(|_| anyhow::anyhow!("invalid local WafRuleBundle resource"))?;
+    let invalid = || anyhow::anyhow!("invalid local WafRuleBundle resource");
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+    // Validate projected keys before typed maps can overwrite them. Release
+    // the temporary document before decoding the original typed envelope.
+    edgion_resources::yaml::document(text).map_err(|_| invalid())?;
+    let input: LocalBundleEnvelope = edgion_resources::yaml::resource(text).map_err(|_| invalid())?;
     let name = input
         .metadata
         .name

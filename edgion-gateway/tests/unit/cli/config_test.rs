@@ -105,6 +105,23 @@ fn shipped_gateway_process_config_has_no_unknown_fields() {
 }
 
 #[test]
+fn process_config_ignores_nonfinite_unknowns_without_relaxing_numeric_fields() {
+    let yaml = "server: {threads: 3, future_limit: .inf}\nfuture: [.nan, -.inf]\n";
+    let (config, unknown) = deserialize_process_config(yaml).unwrap();
+    assert_eq!(config.server.threads, Some(3));
+    assert_eq!(unknown.paths().collect::<Vec<_>>(), ["future", "server.future_limit"]);
+    for invalid in [
+        "server: {threads: .inf}",
+        "metrics: {request_duration: {buckets: [0.1, .nan]}}",
+        "metrics: {request_duration: {buckets: [1e999]}}",
+        "path_normalization: .inf",
+        "gateway: {geoip: {unknown: .inf}}",
+    ] {
+        assert!(deserialize_process_config(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn process_config_collects_root_and_nested_unknown_field_paths() {
     let yaml = r#"
 geoip:

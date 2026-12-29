@@ -121,7 +121,17 @@ fn tags_reads_bundle_resource_and_selection_without_disclosing_source_errors() {
 fn local_bundle_envelope_is_required_and_checked_without_a_second_dom() {
     let document = "apiVersion: edgion.io/v1\nkind: EdgionConfigData\nmetadata: {name: local}\nspec:\n  data:\n    type: WafRuleBundle\n    config:\n      version: '1'\n      profile: local\n      provenance: test/revision\n      roots: [main.conf]\n      rules:\n        - name: main.conf\n          content: 'SecAction \"id:1,phase:1,pass\"'\n";
     assert!(decode_local_bundle(document.as_bytes()).is_ok());
+    let labeled = document.replace("name: local", "name: local, labels: {0x10: hex, 16: decimal}");
+    let labels = decode_local_bundle(labeled.as_bytes())
+        .unwrap()
+        .metadata
+        .labels
+        .unwrap();
+    assert_eq!(labels["0x10"], "hex");
+    assert_eq!(labels["16"], "decimal");
     for invalid in [
+        labeled.replace("0x10: hex", "'16': hex"),
+        labeled.replace("0x10: hex", "16: hex"),
         document.replace("kind: EdgionConfigData\n", ""),
         document.replace("apiVersion: edgion.io/v1\n", ""),
         document.replace("EdgionConfigData", "OtherKind"),

@@ -169,6 +169,8 @@ backend assumptions before use and repeat the audit after ruleset updates.
 ## Inspect local tags
 
 `waf tags` accepts one to 16 local WafRuleBundle EdgionConfigData YAML files.
+Bundle label names retain their spelling. For example, `0x10` and `16` are
+distinct names, while `16` and `'16'` repeat the same name and are rejected.
 The `--selection` file contains only a standalone include/exclude object:
 
 ```bash

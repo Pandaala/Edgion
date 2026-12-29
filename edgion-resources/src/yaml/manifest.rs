@@ -2,7 +2,7 @@
 //! JSON's default map visitor overwrites duplicate keys; reject them at every depth.
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
-use serde_saphyr::granit_parser::{Event, Parser, ScalarStyle};
+use serde_saphyr::granit_parser::{Event, Parser, ScalarStyle, Tag};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::fmt;
@@ -62,7 +62,9 @@ fn check_integer_range(input: &str) -> Result<(), serde_saphyr::Error> {
             Event::MappingEnd | Event::SequenceEnd => {
                 containers.pop();
             }
-            Event::Scalar(raw, ScalarStyle::Plain, anchor, None) if oversized_integer(&raw) => {
+            Event::Scalar(raw, ScalarStyle::Plain, anchor, tag)
+                if oversized_integer(&raw) && !tag.as_deref().is_some_and(excludes_integer_inference) =>
+            {
                 if !key {
                     return Err(serde_saphyr::Error::custom("manifest integer out of range"));
                 }
@@ -78,6 +80,26 @@ fn check_integer_range(input: &str) -> Result<(), serde_saphyr::Error> {
         }
     }
     Ok(())
+}
+
+// Application tags such as !Count still allow numeric inference. Only exempt
+// explicit non-integer forms accepted by the first pass. Match resolved tag
+// namespaces so directives and verbatim tags behave like their shorthand.
+fn excludes_integer_inference(tag: &Tag) -> bool {
+    let suffix = if let Some(name) = tag.suffix_in_namespace("tag:yaml.org,2002:") {
+        name
+    } else if let Some(name) = tag.suffix_in_namespace("!") {
+        if matches!(name.as_ref(), "" | "!") {
+            return true;
+        }
+        name
+    } else {
+        return false;
+    };
+    matches!(
+        suffix.strip_prefix('!').unwrap_or(&suffix),
+        "str" | "binary" | "float" | "null"
+    )
 }
 
 fn oversized_integer(raw: &str) -> bool {

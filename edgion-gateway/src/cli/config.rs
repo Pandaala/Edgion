@@ -1436,29 +1436,32 @@ fn deserialize_process_config(content: &str) -> Result<(EdgionGatewayConfig, Unk
     let mut unknown_fields = UnknownConfigFields::default();
     // Ignoring a retired path guard could silently drop an operator's rejection policy.
     let mut retired_path_config = false;
-    let config =
-        serde_saphyr::with_deserializer_from_str_with_options(content, edgion_resources::yaml::options(), |de| {
-            let mut record = |field: serde_ignored::Path<'_>| {
-                // Only the synthetic child of Spanned is bookkeeping. Never
-                // suppress a real operator key with the same spelling.
-                if let serde_ignored::Path::Map {
-                    parent: serde_ignored::Path::NewtypeStruct { .. },
-                    key,
-                } = &field
-                {
-                    if key == "__serde_saphyr_private_spanned" {
-                        return;
-                    }
+    // Ignored values still go through deserialize_any. Let their visitor
+    // discard nonfinite scalars while Strict numeric fields reject strings.
+    let mut options = edgion_resources::yaml::options();
+    options.non_finite_float_policy = serde_saphyr::NonFiniteFloatPolicy::AsString;
+    let config = serde_saphyr::with_deserializer_from_str_with_options(content, options, |de| {
+        let mut record = |field: serde_ignored::Path<'_>| {
+            // Only the synthetic child of Spanned is bookkeeping. Never
+            // suppress a real operator key with the same spelling.
+            if let serde_ignored::Path::Map {
+                parent: serde_ignored::Path::NewtypeStruct { .. },
+                key,
+            } = &field
+            {
+                if key == "__serde_saphyr_private_spanned" {
+                    return;
                 }
-                let path = field.to_string();
-                let path = path.replacen(".?.value.?.", ".", 1);
-                retired_path_config |= path == "path_normalization";
-                unknown_fields.record(&path);
-            };
-            let tracked = serde_ignored::Deserializer::new(de, &mut record);
-            EdgionGatewayConfig::deserialize(edgion_resources::yaml::Strict(tracked))
-        })
-        .map_err(|error| anyhow::anyhow!(edgion_resources::yaml::diagnostic(&error)))?;
+            }
+            let path = field.to_string();
+            let path = path.replacen(".?.value.?.", ".", 1);
+            retired_path_config |= path == "path_normalization";
+            unknown_fields.record(&path);
+        };
+        let tracked = serde_ignored::Deserializer::new(de, &mut record);
+        EdgionGatewayConfig::deserialize(edgion_resources::yaml::Strict(tracked))
+    })
+    .map_err(|error| anyhow::anyhow!(edgion_resources::yaml::diagnostic(&error)))?;
     if retired_path_config {
         anyhow::bail!("path_normalization moved to EdgionGatewayConfig.spec.pathNormalization");
     }

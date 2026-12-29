@@ -359,7 +359,10 @@ token. The diff command rejects usernames and passwords in the server URL.
 
 Empty YAML documents are skipped. An explicit top-level `null` or `~` fails
 the batch. Scalar mapping keys retain their spelling, including numeric keys,
-and duplicate keys are rejected. This is a structural source comparison. Map order and formatting are ignored,
+and duplicate keys are rejected. Integer values below `-9223372036854775808` or
+above `18446744073709551615` fail comparison even when an application tag
+such as `!Count` leaves the type implicit. Quote large identifiers to preserve
+them as strings. This is a structural source comparison. Map order and formatting are ignored,
 list order matters, and a missing namespace on a namespaced manifest means
 `default`. Cluster-scoped resources must omit the namespace or set it to null.
 The comparison ignores top-level `status` and the metadata fields `uid`,

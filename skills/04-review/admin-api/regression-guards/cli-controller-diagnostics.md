@@ -29,6 +29,12 @@ The Controller owns the findings in `api/diagnostics_handlers.rs`. Recheck the C
 mapping and its [command-line tests](../../../../edgion-cli/tests/diagnostics.rs) if
 the routes, response envelope or truncation contract change.
 
+YAML-04 covers range checks before each source GET. Application tags such
+as `!Count` still allow integer inference and the parser can fall back to a
+rounded float. Check overflowing integer spellings even with these tags.
+Preserve mapping keys, explicit strings and floats. Recheck tag resolution
+and the zero-read overflow test when upgrading the YAML parser.
+
 For the common-05 source comparison (`cli-config-diff`), the center resource GET
 normally returns the persisted document. For a [redacted Secret](controller-secret-views.md),
 validate identity and fail the whole batch with exit 2 before comparing. A

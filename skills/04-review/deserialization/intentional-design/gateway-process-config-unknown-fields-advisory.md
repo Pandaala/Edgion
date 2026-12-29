@@ -37,6 +37,13 @@ retains the variant segment such as `localFile`. The native enum path would
 lose that segment. Untagged quoted or block strings cannot implicitly set
 boolean or numeric fields. Parser errors use a fixed message with a location when available.
 
+YAML-05 covers ignored nonfinite values. Saphyr infers the type even when
+skipping an unknown field. Only the Gateway process loader passes those
+nonfinite scalars as strings to typeless visitors. The strict scalar adapter
+routes numeric fields through the same visitor interface, where numeric
+targets reject strings. Recheck ignored values and typed histogram buckets
+if the config acquires an untyped field or the adapter changes.
+
 Comment-only server, gateway, logging, metrics and log sink sections use the
 same field defaults as an empty mapping. An explicit null is invalid.
 `edgion_resources::yaml::settings` uses `Spanned` to distinguish these cases.

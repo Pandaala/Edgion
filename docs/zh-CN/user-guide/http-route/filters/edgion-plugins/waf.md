@@ -136,6 +136,7 @@ Tag 按字面值精确匹配，区分大小写；不支持通配符、正则、�
 ## 检查本地 tag
 
 `waf tags` 接受 1–16 个本地 WafRuleBundle EdgionConfigData YAML 文件。
+标签名保留原始拼写。例如，`0x10` 和 `16` 是两个不同的名称，`16` 和 `'16'` 则会因重名被拒绝。
 `--selection` 文件只包含独立的 include/exclude 对象：
 
 ```bash
