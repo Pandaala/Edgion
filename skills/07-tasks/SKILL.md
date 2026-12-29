@@ -185,7 +185,9 @@ tasks/pending/<task-name>/
 - [ ] Follows `skills/03-coding/01-log-safety.md`
 - [ ] `cargo fmt --all` has been applied
 - [ ] `cargo check --workspace --all-targets` passes
-- [ ] `cargo clippy --workspace --all-targets` is warning-free
+- [ ] `cargo clippy --workspace --all-targets` passes (exit 0). Report any advisory
+  warnings and distinguish new, pre-existing, and unattributed warnings. Keep
+  stricter workflow requirements, such as fixing new warnings, in force.
 - [ ] `python3 cicd/checks/validate_agent_docs.py` passes
 - [ ] `python3 cicd/checks/check_ssa_force.py` passes
 - [ ] Targeted tests appropriate to the change pass; run `cargo test --all` only when the user explicitly requests it

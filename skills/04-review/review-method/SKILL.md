@@ -18,6 +18,10 @@ before applying a decision to current code.
 - [Refactoring Suggestions Driven by Line Count / Surface Similarity — Acceptance Triple](intentional-design/size-and-similarity-heuristics.md)
 - [Trivial Helper Extraction / Style Unification — Acceptance Threshold](intentional-design/style-consolidation-thresholds.md)
 
+## Regression guards
+
+- [Workspace Clippy results and warning attribution](regression-guards/workspace-clippy-results.md)
+
 ## Superseded decisions
 
 - [Minor Polish — bool / allow(dead_code) / .expect](superseded/minor-polish-bool-allow-expect.md)
