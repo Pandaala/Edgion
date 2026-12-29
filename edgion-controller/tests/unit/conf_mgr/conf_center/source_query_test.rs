@@ -9,7 +9,7 @@ fn source_precondition_is_canonical_and_includes_unknown_fields_and_identity() {
             .unwrap();
     let expected = SourcePrecondition::from_value(&a).unwrap();
     assert_eq!(expected, SourcePrecondition::from_value(&b).unwrap());
-    assert!(expected.verify(&yaml_serde::to_string(&b).unwrap()).is_ok());
+    assert!(expected.verify(&serde_saphyr::to_string(&b).unwrap()).is_ok());
     for pointer in ["/spec/unknown/a", "/metadata/uid", "/metadata/resourceVersion"] {
         let mut changed = b.clone();
         *changed.pointer_mut(pointer).unwrap() = serde_json::json!("changed");

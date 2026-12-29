@@ -1,7 +1,7 @@
 use super::*;
 
 fn config() -> GuardrailConfig {
-    yaml_serde::from_str(
+    edgion_resources::yaml::from_str(
         r#"
 target:
   url: https://guard.example

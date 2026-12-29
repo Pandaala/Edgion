@@ -69,3 +69,21 @@ async fn create_rejects_original_schema_invalid_gateway_class() {
     assert_eq!(result.err(), Some(StatusCode::BAD_REQUEST));
     assert!(state.conf_center().get_one("GatewayClass", None, "gc-a").await.is_err());
 }
+
+#[tokio::test]
+async fn update_cluster_if_match_cannot_bypass_document_checks() {
+    let (state, _tmp) = make_fs_state().await;
+    for name in ["target", "other"] {
+        let body = format!("apiVersion: edgion.io/v1alpha1\nkind: EdgionGatewayConfig\nmetadata: {{name: {name}, labels: {{8080: first, '8080': second}}}}\nspec: {{}}");
+        let mut headers = HeaderMap::new();
+        headers.insert(axum::http::header::IF_MATCH, HeaderValue::from_static("*"));
+        let result = update_cluster(
+            State(Arc::clone(&state)),
+            Path(("EdgionGatewayConfig".into(), "target".into())),
+            headers,
+            Bytes::from(body),
+        )
+        .await;
+        assert_eq!(result.err(), Some(StatusCode::BAD_REQUEST));
+    }
+}

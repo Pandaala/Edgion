@@ -301,7 +301,8 @@ impl FileSystemStorage {
                     return Err(budget_error());
                 }
                 let content = budget.read(path)?;
-                let value: serde_json::Value = yaml_serde::from_str(&content).map_err(|_| source_error())?;
+                let value: serde_json::Value =
+                    edgion_resources::yaml::document(&content).map_err(|_| source_error())?;
                 // Match the source scope before retaining identities. A malformed matching
                 // document fails the query rather than disappearing from count/list parity.
                 if value["kind"].as_str() != Some(kind.as_str()) {

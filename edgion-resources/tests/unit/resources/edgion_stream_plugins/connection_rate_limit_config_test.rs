@@ -81,7 +81,7 @@ fn source_mode_controls_enforcement_and_survives_sync() {
         ("LocalAndRedis", true, true),
     ] {
         let mut cfg: ConnectionRateLimitConfig =
-            yaml_serde::from_str(&format!("perSourceIp: {{mode: {mode}, rate: 2, interval: 1s}}")).unwrap();
+            crate::yaml::from_str(&format!("perSourceIp: {{mode: {mode}, rate: 2, interval: 1s}}")).unwrap();
         let source = cfg.per_source_ip.as_ref().unwrap();
         assert_eq!(source.ip_source, IpSource::DirectPeerIp);
         assert_eq!(source.mode.uses_local(), local);
@@ -97,14 +97,14 @@ fn source_mode_controls_enforcement_and_survives_sync() {
         assert_eq!(received.per_source_ip.unwrap().mode, source.mode);
     }
     assert!(
-        yaml_serde::from_str::<ConnectionRateLimitConfig>("perSourceIp: {mode: Unknown, rate: 2, interval: 1s}")
+        crate::yaml::from_str::<ConnectionRateLimitConfig>("perSourceIp: {mode: Unknown, rate: 2, interval: 1s}")
             .is_err()
     );
 }
 
 #[test]
 fn local_source_still_validates_rate_interval_and_distributed_listener() {
-    let mut cfg: ConnectionRateLimitConfig = yaml_serde::from_str(
+    let mut cfg: ConnectionRateLimitConfig = crate::yaml::from_str(
         "perSourceIp: {mode: Local, rate: 0, interval: 1ms}\nperListener: {rate: 2, interval: 1s, redisDistributed: true}",
     )
     .unwrap();
@@ -161,7 +161,7 @@ perSourceIp:
   rate: 50
   interval: "1s"
 "#;
-    let cfg: ConnectionRateLimitConfig = yaml_serde::from_str(yaml).unwrap();
+    let cfg: ConnectionRateLimitConfig = crate::yaml::from_str(yaml).unwrap();
     assert_eq!(cfg.per_listener.unwrap().on_redis_failure, OnRedisFailure::Deny);
     assert_eq!(cfg.per_source_ip.unwrap().on_redis_failure, OnRedisFailure::Allow);
 }
@@ -174,7 +174,7 @@ perSourceIp:
   rate: 50
   interval: "1s"
 "#;
-    let cfg: ConnectionRateLimitConfig = yaml_serde::from_str(yaml).unwrap();
+    let cfg: ConnectionRateLimitConfig = crate::yaml::from_str(yaml).unwrap();
     assert_eq!(cfg.redis_timeout, "100ms");
     assert_eq!(cfg.per_source_ip.unwrap().mode, PerSourceIpMode::Redis);
 }

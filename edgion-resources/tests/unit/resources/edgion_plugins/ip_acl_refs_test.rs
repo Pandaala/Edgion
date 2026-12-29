@@ -62,7 +62,6 @@ fn clean_generation_recovers_without_reusing_invalid_marker() {
 #[test]
 fn reference_only_acl_fixtures_decode_through_canonical_resource_types() {
     use crate::{EdgionConfigData, EdgionPlugins, EdgionStreamPlugins, EdgionTls, Gateway, HTTPRoute, TLSRoute};
-    use serde::Deserialize;
     let paths=[
         "edgion-tests/integration/conf/EdgionPlugins/EdgionConfigDataStatus/00_EdgionConfigData_acl-data-status-gcir-invalid-allow-f12fd46ff5.yaml",
         "edgion-tests/integration/conf/EdgionPlugins/EdgionConfigDataStatus/02_EdgionStreamPlugins_data-status-gcir-invalid.yaml",
@@ -180,13 +179,13 @@ fn reference_only_acl_fixtures_decode_through_canonical_resource_types() {
         "edgion-tests/k8s/conf/TLSRoute/StreamPlugins/DynamicTest/updates/empty/EdgionStreamPlugins.yaml",
         "edgion-tests/k8s/conf/TLSRoute/StreamPlugins/DynamicTest/updates/stage1_only/EdgionStreamPlugins.yaml",
     ];
-    fn assert_reference_shapes(value: &yaml_serde::Value) {
+    fn assert_reference_shapes(value: &serde_json::Value) {
         match value {
-            yaml_serde::Value::Mapping(fields) => {
+            serde_json::Value::Object(fields) => {
                 for (key, child) in fields {
-                    if matches!(key.as_str(), Some("allowRefs" | "denyRefs")) {
-                        for reference in child.as_sequence().expect("ACL references must be an object array") {
-                            assert!(reference.is_mapping());
+                    if matches!(key.as_str(), "allowRefs" | "denyRefs") {
+                        for reference in child.as_array().expect("ACL references must be an object array") {
+                            assert!(reference.is_object());
                             assert!(reference["name"].as_str().is_some());
                             assert!(reference["namespace"].is_null() || reference["namespace"].as_str().is_some());
                         }
@@ -194,7 +193,7 @@ fn reference_only_acl_fixtures_decode_through_canonical_resource_types() {
                     assert_reference_shapes(child);
                 }
             }
-            yaml_serde::Value::Sequence(values) => {
+            serde_json::Value::Array(values) => {
                 for child in values {
                     assert_reference_shapes(child);
                 }
@@ -208,8 +207,7 @@ fn reference_only_acl_fixtures_decode_through_canonical_resource_types() {
     for path in paths {
         let input =
             std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path)).unwrap();
-        for document in yaml_serde::Deserializer::from_str(&input) {
-            let value = yaml_serde::Value::deserialize(document).unwrap();
+        for value in crate::yaml::from_multiple::<serde_json::Value>(&input).unwrap() {
             if value.is_null() {
                 continue;
             }
@@ -217,12 +215,12 @@ fn reference_only_acl_fixtures_decode_through_canonical_resource_types() {
             macro_rules! decode {
                 ($ty:ty) => {{
                     let _: $ty =
-                        yaml_serde::from_value(value.clone()).unwrap_or_else(|error| panic!("{path}: {error}"));
+                        serde_json::from_value(value.clone()).unwrap_or_else(|error| panic!("{path}: {error}"));
                 }};
             }
             match value["kind"].as_str().expect("resource kind") {
                 "EdgionConfigData" => {
-                    let owner: EdgionConfigData = yaml_serde::from_value(value.clone()).unwrap();
+                    let owner: EdgionConfigData = serde_json::from_value(value.clone()).unwrap();
                     if let crate::resources::edgion_config_data::ConfigEntry::IpList(data) = &owner.spec.data {
                         let (matcher, errors) =
                             crate::matcher::ip_cidr_helpers::build_grouped_matcher_partial(&data.items);
@@ -244,7 +242,7 @@ fn reference_only_acl_fixtures_decode_through_canonical_resource_types() {
                     }
                 }
                 "EdgionPlugins" => {
-                    let owner: EdgionPlugins = yaml_serde::from_value(value.clone()).unwrap();
+                    let owner: EdgionPlugins = serde_json::from_value(value.clone()).unwrap();
                     let errors = owner.validate_plugins();
                     if !errors.is_empty() {
                         invalid_policies.push((path, owner.metadata.name.unwrap(), errors));
@@ -253,7 +251,7 @@ fn reference_only_acl_fixtures_decode_through_canonical_resource_types() {
                 "EdgionStreamPlugins" => {
                     use crate::resources::edgion_plugins::PluginValidation;
                     use crate::resources::edgion_stream_plugins::EdgionStreamPlugin;
-                    let owner: EdgionStreamPlugins = yaml_serde::from_value(value.clone()).unwrap();
+                    let owner: EdgionStreamPlugins = serde_json::from_value(value.clone()).unwrap();
                     for entry in owner.spec.plugins.iter().flatten() {
                         let error = match &entry.plugin {
                             EdgionStreamPlugin::IpRestriction(cfg) => cfg.validation_error(),

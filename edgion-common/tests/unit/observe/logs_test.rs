@@ -60,11 +60,16 @@ fn protected_transport_filter_cannot_be_overridden_by_trace_directives() {
     tracing::subscriber::with_default(subscriber, || {
         tracing::debug!(target: "tonic::transport::channel::service::reconnect", "tls-identity-sentinel");
         tracing::warn!(target: "rustls::client::hs", "certificate-sentinel");
+        tracing::trace!(target: "kube_client::config", error = "kubeconfig-sentinel", "fallback");
+        tracing::debug!(target: "kube_client::config", "configuration-ready");
+        tracing::trace!(target: "kube_client::client", "client-ready");
         tracing::error!(target: "h2::codec", "collector-error-sentinel");
         tracing::info!(target: "edgion_gateway::link_sys", link = "default/collector", "connect_failed");
     });
     let output = String::from_utf8(captured.lock().clone()).unwrap();
     assert!(!output.contains("sentinel"));
+    assert!(output.contains("configuration-ready"));
+    assert!(output.contains("client-ready"));
     assert!(output.contains("default/collector"));
     assert!(output.contains("connect_failed"));
 }

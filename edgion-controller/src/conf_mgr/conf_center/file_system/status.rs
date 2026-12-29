@@ -117,7 +117,7 @@ impl FileSystemStatusHandler {
     pub async fn write_native_status<S: Serialize>(&self, kind: &str, key: &str, status: &S) -> std::io::Result<()> {
         let status_path = self.build_status_path(kind, key);
         let yaml =
-            yaml_serde::to_string(status).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            serde_saphyr::to_string(status).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         // Keep the physical mutation in the generation drain even if its async caller is cancelled.
         let path = status_path.clone();
         self.tracker
@@ -180,14 +180,15 @@ impl FileSystemStatusHandler {
         match tokio::fs::read_to_string(&status_path).await {
             Ok(yaml_content) => {
                 // Parse YAML and convert to JSON for consistent comparison
-                match yaml_serde::from_str::<serde_json::Value>(&yaml_content) {
+                match edgion_resources::yaml::document(&yaml_content) {
                     Ok(value) => serde_json::to_string(&value).ok(),
                     Err(e) => {
                         tracing::warn!(
                             component = "fs_status",
                             kind = kind,
                             key = key,
-                            error = %e,
+                            line = e.location().map(|location| location.line()),
+                            column = e.location().map(|location| location.column()),
                             "Failed to parse status file"
                         );
                         None

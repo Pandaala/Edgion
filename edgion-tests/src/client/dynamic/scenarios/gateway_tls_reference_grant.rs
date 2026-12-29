@@ -41,7 +41,7 @@ async fn apply(ctx: &ScenarioCtx, resource: Value) -> Result<()> {
     apply_yaml_documents(
         &client,
         Path::new("gateway-tls-grant.yaml"),
-        &yaml_serde::to_string(&resource)?,
+        &serde_saphyr::to_string(&resource)?,
     )
     .await
     .map_err(|_| anyhow::anyhow!("failed to apply {} {}", resource["kind"], resource["metadata"]["name"]))
@@ -98,8 +98,10 @@ async fn install(ctx: &ScenarioCtx) -> Result<()> {
     }
 
     // Keep the second listener's local serving certificate as an independent control.
-    let mut front: Value = yaml_serde::from_str(&tokio::fs::read_to_string(ctx.resolve(FRONT_FIXTURE)).await?)?;
-    let mut back: Value = yaml_serde::from_str(&tokio::fs::read_to_string(ctx.resolve(BACK_FIXTURE)).await?)?;
+    let mut front: Value =
+        edgion_resources::yaml::from_str(&tokio::fs::read_to_string(ctx.resolve(FRONT_FIXTURE)).await?)?;
+    let mut back: Value =
+        edgion_resources::yaml::from_str(&tokio::fs::read_to_string(ctx.resolve(BACK_FIXTURE)).await?)?;
     front["spec"]["listeners"][0]["tls"]["certificateRefs"] = json!([{"name":SERVING,"namespace":MATERIAL}]);
     let validation = |kind: &str, name: &str| {
         json!({"caCertificateRefs":[

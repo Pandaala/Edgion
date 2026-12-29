@@ -65,8 +65,9 @@ CLI apply/delete share it. `ResourceKind::from_kind_name` separately maps kind
 strings and existing aliases; wire discriminants and registration stay unchanged.
 
 The helper requires a metadata key, not a validated metadata object, and returns
-optional string fields. It tries YAML first, then JSON on parse failure; typed
-validation belongs to the consumer. Its temporary document tree is dropped before
+optional string fields. Both formats pass through `yaml::document` for recursive
+string-key checks. A non-JSON key in an unrelated extension can fall back to
+typed header extraction. The consumer still validates the full resource. Its temporary document tree is dropped before
 returning, with no opaque spec retained in the result. Do not reintroduce lexical
 kind scanning: nested fields and quoting cannot identify the root envelope. See
 [ARCH-047's regression boundary](../../04-review/controller/regression-guards/structured-file-init-envelope.md).

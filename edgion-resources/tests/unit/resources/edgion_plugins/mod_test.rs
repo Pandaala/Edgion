@@ -6,7 +6,7 @@ use crate::resources::http_route::{HTTPHeader, HTTPHeaderFilter};
 
 #[test]
 fn response_arrays_round_trip_in_stage_order() {
-    let spec: EdgionPluginsSpec = yaml_serde::from_str(
+    let spec: EdgionPluginsSpec = crate::yaml::from_str(
         r#"
 requestPlugins:
   - type: RequestHeaderModifier
@@ -100,7 +100,7 @@ waf:
     name: application-waf
   mode: detectionOnly
 "#;
-    let spec: EdgionPluginsSpec = yaml_serde::from_str(yaml).expect("WAF configuration parses");
+    let spec: EdgionPluginsSpec = crate::yaml::from_str(yaml).expect("WAF configuration parses");
     let ep = EdgionPlugins {
         metadata: Default::default(),
         spec,
@@ -129,7 +129,7 @@ waf:
     name: application-waf
   unexpected: true
 "#;
-    assert!(yaml_serde::from_str::<EdgionPluginsSpec>(yaml).is_err());
+    assert!(crate::yaml::from_str::<EdgionPluginsSpec>(yaml).is_err());
 }
 
 #[test]
@@ -247,7 +247,7 @@ accessLogExtern:
     from: header
     name: user-agent
 "#;
-    let spec: EdgionPluginsSpec = yaml_serde::from_str(yaml).unwrap();
+    let spec: EdgionPluginsSpec = crate::yaml::from_str(yaml).unwrap();
     let ep = EdgionPlugins {
         metadata: Default::default(),
         spec,
@@ -265,7 +265,7 @@ accessLogExtern:
     from: header
     name: Authorization
 "#;
-    let spec: EdgionPluginsSpec = yaml_serde::from_str(yaml).unwrap();
+    let spec: EdgionPluginsSpec = crate::yaml::from_str(yaml).unwrap();
     let ep = EdgionPlugins {
         metadata: Default::default(),
         spec,
@@ -289,7 +289,7 @@ accessLogExtern:
     from: header
     name: x-tenant
 "#;
-    let spec: EdgionPluginsSpec = yaml_serde::from_str(yaml).unwrap();
+    let spec: EdgionPluginsSpec = crate::yaml::from_str(yaml).unwrap();
     let ep = EdgionPlugins {
         metadata: Default::default(),
         spec,
@@ -306,7 +306,7 @@ fn access_log_extern_over_count_cap_is_reported_at_ingest() {
     for i in 0..(LOG_LABEL_MAX_COUNT + 1) {
         yaml.push_str(&format!("  - key: k{i}\n    from: ctx\n    name: n{i}\n"));
     }
-    let spec: EdgionPluginsSpec = yaml_serde::from_str(&yaml).unwrap();
+    let spec: EdgionPluginsSpec = crate::yaml::from_str(&yaml).unwrap();
     let ep = EdgionPlugins {
         metadata: Default::default(),
         spec,
@@ -337,7 +337,7 @@ requestPlugins:
         name: ldap-svc
       requiredGroupsAnyOf:
 "#;
-    let spec: EdgionPluginsSpec = yaml_serde::from_str(yaml).unwrap();
+    let spec: EdgionPluginsSpec = crate::yaml::from_str(yaml).unwrap();
     let ep = EdgionPlugins {
         metadata: Default::default(),
         spec,

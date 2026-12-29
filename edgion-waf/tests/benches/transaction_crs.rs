@@ -100,8 +100,8 @@ fn load(profile: &str) -> Fallible<Bundle> {
         .join("..")
         .join("config/waf/crs-4.25.1-supported-v1/generated")
         .join(format!("EdgionConfigData_crs-supported-{profile}.yaml"));
-    let value: yaml_serde::Value = yaml_serde::from_slice(&fs::read(path)?)?;
-    Ok(yaml_serde::from_value(value["spec"]["data"]["config"].clone())?)
+    let value: serde_json::Value = serde_saphyr::from_slice(&fs::read(path)?)?;
+    Ok(serde_json::from_value(value["spec"]["data"]["config"].clone())?)
 }
 
 fn context() -> Fallible<SemanticValidationContext> {

@@ -534,7 +534,7 @@ async fn egc_bad_max_body_size_rejected() {
 fn egc_plugin_policy_invalid_names_surface_in_preparse() {
     let ctx = make_ctx_with_secrets(HashMap::new());
     let spec: EdgionGatewayConfigSpec =
-        yaml_serde::from_str("pluginPolicy:\n  deny:\n    - name: http/Unknown").unwrap();
+        edgion_resources::yaml::from_str("pluginPolicy:\n  deny:\n    - name: http/Unknown").unwrap();
     let mut egc = EdgionGatewayConfig::new("cluster-egc-policy", spec);
     let errors = EdgionGatewayConfigHandler::default().preparse(&mut egc, &ctx);
     assert!(errors
@@ -545,7 +545,7 @@ fn egc_plugin_policy_invalid_names_surface_in_preparse() {
         "advisory validation must retain policy input"
     );
 
-    egc.spec.plugin_policy = Some(yaml_serde::from_str("allow: []").unwrap());
+    egc.spec.plugin_policy = Some(edgion_resources::yaml::from_str("allow: []").unwrap());
     assert!(EdgionGatewayConfigHandler::default()
         .preparse(&mut egc, &ctx)
         .is_empty());

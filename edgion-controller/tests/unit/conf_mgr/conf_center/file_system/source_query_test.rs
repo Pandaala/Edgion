@@ -309,7 +309,7 @@ async fn source_cas_serializes_competing_writers_and_rejects_same_version_edits(
         .set_one("ConfigMap", Some("apps"), "one", original.into())
         .await
         .unwrap();
-    let expected = SourcePrecondition::from_value(&yaml_serde::from_str(original).unwrap()).unwrap();
+    let expected = SourcePrecondition::from_value(&edgion_resources::yaml::from_str(original).unwrap()).unwrap();
     let (a, b) = tokio::join!(
         storage.update_one_if_source(
             "ConfigMap",

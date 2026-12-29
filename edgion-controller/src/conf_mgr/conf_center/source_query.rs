@@ -23,7 +23,7 @@ pub fn stale() -> ConfWriterError {
 
 /// Parse without logging source contents or silently omitting malformed objects.
 pub fn document(entry: &ConfEntry) -> Result<serde_json::Value, ConfWriterError> {
-    let value: serde_json::Value = yaml_serde::from_str(&entry.content).map_err(|_| source_error())?;
+    let value: serde_json::Value = edgion_resources::yaml::document(&entry.content).map_err(|_| source_error())?;
     let meta = metadata(&value)?;
     if !value.is_object()
         || value
@@ -143,7 +143,7 @@ impl SourcePrecondition {
         if content.len() > MAX_SOURCE_BYTES {
             return Err(budget_error());
         }
-        let value: serde_json::Value = yaml_serde::from_str(content).map_err(|_| source_error())?;
+        let value: serde_json::Value = edgion_resources::yaml::document(content).map_err(|_| source_error())?;
         if Self::from_value(&value)? != *self {
             return Err(ConfWriterError::Conflict("Source changed since preview".into()));
         }

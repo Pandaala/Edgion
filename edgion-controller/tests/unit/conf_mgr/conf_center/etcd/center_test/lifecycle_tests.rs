@@ -51,7 +51,7 @@ async fn cancelling_ready_embedded_center_withdraws_config_and_allows_restart() 
     use crate::conf_mgr::ConfMgr;
     use crate::config::conf_center::ConfCenterConfig;
 
-    let config: ConfCenterConfig = yaml_serde::from_str(&format!(
+    let config: ConfCenterConfig = edgion_resources::yaml::from_str(&format!(
         "type: etcd
 controller_name: edgion.io/gateway-controller
 endpoints: ['http://localhost:2379']

@@ -173,8 +173,9 @@ async fn check_trust_policy(ctx: &ScenarioCtx) -> Result<()> {
     )
     .await?;
     phase(ctx, "invalid-trust").await?;
-    let mut config: serde_json::Value =
-        yaml_serde::from_str(&tokio::fs::read_to_string(ctx.resolve("initial/EdgionGatewayConfig_pp-a.yaml")).await?)?;
+    let mut config: serde_json::Value = edgion_resources::yaml::from_str(
+        &tokio::fs::read_to_string(ctx.resolve("initial/EdgionGatewayConfig_pp-a.yaml")).await?,
+    )?;
     config["spec"]["pluginPolicy"] = json!({"deny":[{"name":"http/HeaderCertAuth","action":"bypass"}]});
     apply_value(ctx, config).await?;
     phase(ctx, "bypass-trust").await?;
@@ -253,7 +254,7 @@ async fn check_origin_trust(ctx: &ScenarioCtx) -> Result<()> {
         owners[index].1 = enabled;
         let label = owners[index].0;
         let path = ctx.resolve(&format!("initial/EdgionGatewayConfig_pp-{label}.yaml"));
-        let mut config: serde_json::Value = yaml_serde::from_str(&tokio::fs::read_to_string(path).await?)?;
+        let mut config: serde_json::Value = edgion_resources::yaml::from_str(&tokio::fs::read_to_string(path).await?)?;
         if enabled {
             config["spec"]["forwardedHeaders"] =
                 json!({"trustedIpRefs": [{"namespace": "edgion-test", "name": "pp-origin"}]});
@@ -393,7 +394,7 @@ async fn apply_value(ctx: &ScenarioCtx, value: serde_json::Value) -> Result<()> 
     crate::dynamic::apply::apply_yaml_documents(
         &client,
         &ctx.resolve("generated-phase.yaml"),
-        &yaml_serde::to_string(&value)?,
+        &serde_saphyr::to_string(&value)?,
     )
     .await
 }
@@ -409,7 +410,7 @@ async fn attach_plugins(ctx: &ScenarioCtx, namespace: &str) -> Result<()> {
         "TLSRoute_pp-a-passthrough",
     ] {
         let path = ctx.resolve(&format!("initial/{owner}.yaml"));
-        let mut value: serde_json::Value = yaml_serde::from_str(&tokio::fs::read_to_string(path).await?)?;
+        let mut value: serde_json::Value = edgion_resources::yaml::from_str(&tokio::fs::read_to_string(path).await?)?;
         let (annotation, name) = if owner == "Gateway_pp-a" {
             ("edgion.io/edgion-plugins", "pp-response")
         } else {
@@ -422,8 +423,9 @@ async fn attach_plugins(ctx: &ScenarioCtx, namespace: &str) -> Result<()> {
 }
 
 async fn policy(ctx: &ScenarioCtx, action: Option<&str>, status: u16) -> Result<()> {
-    let mut value: serde_json::Value =
-        yaml_serde::from_str(&tokio::fs::read_to_string(ctx.resolve("initial/EdgionGatewayConfig_pp-a.yaml")).await?)?;
+    let mut value: serde_json::Value = edgion_resources::yaml::from_str(
+        &tokio::fs::read_to_string(ctx.resolve("initial/EdgionGatewayConfig_pp-a.yaml")).await?,
+    )?;
     if let Some(action) = action {
         value["spec"]["pluginPolicy"] = json!({
             "blockStatus": status,
@@ -448,7 +450,7 @@ const INVALID_SOURCE_TARGETS: &[(&str, &str, &str)] = &[
 ];
 
 fn invalidate_source(input: &str, pointer: &str, invalid: &str) -> Result<serde_json::Value> {
-    let mut value: serde_json::Value = yaml_serde::from_str(input)?;
+    let mut value: serde_json::Value = edgion_resources::yaml::from_str(input)?;
     let target = value
         .pointer_mut(pointer)
         .with_context(|| format!("fixture missing {pointer}"))?;
@@ -582,8 +584,9 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             phase(&ctx, "missing-egc").await?;
             policy(&ctx, Some("block"), 451).await?;
             phase(&ctx, "recreated-egc").await?;
-            let mut class: serde_json::Value =
-                yaml_serde::from_str(&tokio::fs::read_to_string(ctx.resolve("initial/GatewayClass_pp-a.yaml")).await?)?;
+            let mut class: serde_json::Value = edgion_resources::yaml::from_str(
+                &tokio::fs::read_to_string(ctx.resolve("initial/GatewayClass_pp-a.yaml")).await?,
+            )?;
             class["spec"]["parametersRef"]["name"] = json!("pp-b");
             apply_value(&ctx, class).await?;
             phase(&ctx, "rebound").await?;
@@ -591,7 +594,7 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
             phase(&ctx, "binding-restored").await?;
 
             policy(&ctx, None, 503).await?;
-            let mut foreign: serde_json::Value = yaml_serde::from_str(
+            let mut foreign: serde_json::Value = edgion_resources::yaml::from_str(
                 &tokio::fs::read_to_string(ctx.resolve("initial/EdgionPlugins_pp-response.yaml")).await?,
             )?;
             foreign["metadata"]["namespace"] = json!("edgion-default");
@@ -660,7 +663,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("integration/conf/PluginPolicy/DynamicTest/initial");
         for (file, pointer, invalid) in super::INVALID_SOURCE_TARGETS {
             let input = std::fs::read_to_string(root.join(file)).unwrap();
-            let original: serde_json::Value = yaml_serde::from_str(&input).unwrap();
+            let original: serde_json::Value = edgion_resources::yaml::from_str(&input).unwrap();
             let changed = super::invalidate_source(&input, pointer, invalid).unwrap();
             assert_ne!(original.pointer(pointer), changed.pointer(pointer), "{file}");
             assert_eq!(
@@ -680,8 +683,8 @@ mod tests {
                 .join("conf/PluginPolicy/DynamicTest/updates/webhook/scoped.yaml");
             let input = std::fs::read_to_string(path).unwrap();
             let (link, plugin) = input.split_once("\n---\n").unwrap();
-            let link: edgion_resources::resources::link_sys::LinkSys = yaml_serde::from_str(link).unwrap();
-            let plugin: edgion_resources::EdgionPlugins = yaml_serde::from_str(plugin).unwrap();
+            let link: edgion_resources::resources::link_sys::LinkSys = edgion_resources::yaml::from_str(link).unwrap();
+            let plugin: edgion_resources::EdgionPlugins = edgion_resources::yaml::from_str(plugin).unwrap();
             let errors = link.validate_config();
             assert!(errors.is_empty(), "{tree}: {errors:?}");
             let errors = plugin.validate_plugins();
@@ -695,13 +698,13 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("integration/conf/PluginPolicy/DynamicTest/initial");
         for name in ["mock", "dsl", "waf", "response", "body", "async"] {
             let input = std::fs::read_to_string(root.join(format!("EdgionPlugins_pp-{name}.yaml"))).unwrap();
-            let mut resource: edgion_resources::EdgionPlugins = yaml_serde::from_str(&input).unwrap();
+            let mut resource: edgion_resources::EdgionPlugins = edgion_resources::yaml::from_str(&input).unwrap();
             if name == "waf" {
                 use edgion_resources::resources::edgion_config_data::{WafPolicyData, WafRuleBundleData};
                 use edgion_resources::resources::edgion_plugins::plugin_configs::ResolvedWafBundle;
 
                 let read_fixture = |name: &str| -> serde_json::Value {
-                    yaml_serde::from_str(&std::fs::read_to_string(root.join(name)).unwrap()).unwrap()
+                    edgion_resources::yaml::from_str(&std::fs::read_to_string(root.join(name)).unwrap()).unwrap()
                 };
                 let policy = read_fixture("EdgionConfigData_pp-waf-policy.yaml");
                 let bundle = read_fixture("EdgionConfigData_pp-waf-rules.yaml");

@@ -84,7 +84,7 @@ impl EtcdStatusHandler {
         self.ensure_leader()?;
         let status_key = self.build_status_key(kind, key);
         let yaml =
-            yaml_serde::to_string(status).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            serde_saphyr::to_string(status).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
         self.client
             .put_string(&status_key, &yaml)
@@ -105,7 +105,7 @@ impl EtcdStatusHandler {
         self.ensure_leader()?;
         let status_key = self.build_status_key(kind, key);
         let yaml =
-            yaml_serde::to_string(status).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            serde_saphyr::to_string(status).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
         self.client
             .put_string(&status_key, &yaml)
@@ -154,14 +154,15 @@ impl EtcdStatusHandler {
         match self.client.get_string(&status_key).await {
             Ok(Some(yaml_content)) => {
                 // Parse YAML → JSON for consistent comparison (same as FileSystem handler)
-                match yaml_serde::from_str::<serde_json::Value>(&yaml_content) {
+                match edgion_resources::yaml::document(&yaml_content) {
                     Ok(value) => serde_json::to_string(&value).ok(),
                     Err(e) => {
                         tracing::warn!(
                             component = "etcd_status",
                             kind = kind,
                             key = key,
-                            error = %e,
+                            line = e.location().map(|location| location.line()),
+                            column = e.location().map(|location| location.column()),
                             "Failed to parse status from etcd"
                         );
                         None

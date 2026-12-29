@@ -80,3 +80,18 @@ users:
     assert_eq!(config.tls_server_name.as_deref(), Some("api.example"));
     assert!(!config.accept_invalid_certs);
 }
+
+#[test]
+fn kubeconfig_parse_error_drops_sensitive_source_chain() {
+    use kube::config::{Kubeconfig, KubeconfigError};
+    let source = "users: [{name: sample, user: {token: private-sentinel}}]\nclusters: invalid";
+    let error = Kubeconfig::from_yaml(source).unwrap_err();
+    assert!(matches!(error, KubeconfigError::Parse(_)));
+    let safe = inference_error(anyhow::Error::new(error).context("infer config"));
+    assert_eq!(safe.chain().count(), 1);
+    assert!(safe.to_string().contains("Invalid kubeconfig YAML"));
+    assert!(!format!("{safe:#} {safe:?}").contains("private-sentinel"));
+
+    let other = inference_error(KubeconfigError::CurrentContextNotSet);
+    assert!(other.is::<KubeconfigError>());
+}

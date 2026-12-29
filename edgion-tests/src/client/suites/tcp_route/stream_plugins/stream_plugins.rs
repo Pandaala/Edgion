@@ -116,8 +116,8 @@ impl TcpStreamPluginsTestSuite {
                 "/integration/conf/LinkSys/Redis/01_LinkSys_default_redis-test.yaml"
             ))
         };
-        let fixture: yaml_serde::Value =
-            yaml_serde::from_str(fixture_yaml).map_err(|_| "Invalid Redis fixture YAML".to_string())?;
+        let fixture: serde_json::Value =
+            edgion_resources::yaml::from_str(fixture_yaml).map_err(|_| "Invalid Redis fixture YAML".to_string())?;
         let namespace = fixture["metadata"]["namespace"]
             .as_str()
             .ok_or_else(|| "Redis fixture must declare a namespace".to_string())?;

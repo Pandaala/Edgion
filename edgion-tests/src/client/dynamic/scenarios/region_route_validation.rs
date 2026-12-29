@@ -570,7 +570,7 @@ async fn check_traffic(ctx: &TestContext, name: &str, phase: Phase, small: bool,
 async fn publish(ctx: &ScenarioCtx, phase: Phase, name: &str) -> Result<()> {
     if let Some(resource) = phase.resource() {
         ctx.test_ctx
-            .apply_yaml(&yaml_serde::to_string(&resource)?)
+            .apply_yaml(&serde_saphyr::to_string(&resource)?)
             .await
             .map_err(anyhow::Error::msg)?;
     } else {
@@ -694,7 +694,7 @@ async fn run_inner(ctx: &ScenarioCtx) -> Result<()> {
     // Keep consumers unchanged through all setting-only transitions.
     let initial = Phase::Initial.resource().context("initial overlay missing")?;
     ctx.test_ctx
-        .apply_yaml(&yaml_serde::to_string(&initial)?)
+        .apply_yaml(&serde_saphyr::to_string(&initial)?)
         .await
         .map_err(anyhow::Error::msg)?;
     if k8s_mode() {
@@ -781,7 +781,7 @@ async fn run_inner(ctx: &ScenarioCtx) -> Result<()> {
             config.remove("maxHops");
         }
         ctx.test_ctx
-            .apply_yaml(&yaml_serde::to_string(&plugin)?)
+            .apply_yaml(&serde_saphyr::to_string(&plugin)?)
             .await
             .map_err(anyhow::Error::msg)?;
         ctx.wait_phase(SCENARIO, phase, TIMEOUT).await?;
@@ -812,8 +812,7 @@ pub static SCENARIO: &Scenario = &Scenario {
 #[cfg(test)]
 mod tests {
     use super::condition;
-    use serde::Deserialize;
-    use yaml_serde::Value;
+    use serde_json::Value;
 
     #[test]
     fn status_checks_use_current_projection_and_reject_stale_generation() {
@@ -835,9 +834,7 @@ mod tests {
     }
 
     fn documents(content: &str) -> Vec<Value> {
-        yaml_serde::Deserializer::from_str(content)
-            .map(|document| Value::deserialize(document).unwrap())
-            .collect()
+        edgion_resources::yaml::from_multiple(content).unwrap()
     }
 
     fn assert_consumer_topology(content: &str, backend_name: &str, endpoint_host: &str) {

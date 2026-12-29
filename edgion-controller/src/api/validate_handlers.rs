@@ -7,8 +7,8 @@
 //!
 //! Reuses exactly what the Admin API write path already does, minus the
 //! write:
-//! 1. [`extract_resource_metadata`] on the raw body (same early sanity check
-//!    the write path performs);
+//! 1. Require a complete raw document with metadata so validation cannot
+//!    silently skip an unavailable unknown-field check.
 //! 2. the original Gateway API source document is checked against its
 //!    registered schema before typed parsing. Other kinds retain the existing
 //!    typed-then-schema order;
@@ -17,7 +17,7 @@
 //!    CRD-schema validator (`conf_mgr::schema_validator::SchemaValidator`) is
 //!    called directly so schema diagnostics reach the query response;
 //! 4. the unknown-field walk on the raw document, via
-//!    [`unknown_field_warnings`] from the Admin write path (`api/common.rs`).
+//!    [`document_unknown_field_warnings`] from the Admin write path (`api/common.rs`).
 //!
 //! `validationErrors` additionally carries side-effect-free shared business
 //! validation for `EdgionPlugins`, `LinkSys`, `WasmArtifact` and HTTPRoute request transforms. The plugin
@@ -29,7 +29,7 @@
 //!
 //! Strictly read-only: no store is touched, no version is bumped.
 
-use crate::api::common::{parse_kind, parse_resource_and_update_version, unknown_field_warnings};
+use crate::api::common::{document_unknown_field_warnings, parse_kind, parse_resource_and_update_version};
 use crate::api::types::AdminState;
 use crate::api::ApiResponse;
 use crate::conf_mgr::ValidationError;
@@ -75,18 +75,17 @@ pub async fn validate_kind(
     // Step 1: same early sanity check the write path performs. A document
     // that doesn't even parse as YAML/JSON with a `metadata` block cannot be
     // meaningfully validated any further.
-    edgion_resources::resource::meta::extract_resource_metadata(&content).ok_or(StatusCode::BAD_REQUEST)?;
+    let raw_json = edgion_resources::yaml::document(&content).map_err(|_| StatusCode::BAD_REQUEST)?;
+    raw_json.get("metadata").ok_or(StatusCode::BAD_REQUEST)?;
 
     // Gateway API source validation precedes typed parsing, which can discard
     // authored fields or reject a field before its schema error is reported.
     let gateway_source =
         edgion_resources::gateway_api_support::canonical_sources().find(|source| source.kind == kind.as_str());
     let gateway_schema_errors = if let Some(source) = gateway_source {
-        let raw_yaml: yaml_serde::Value = yaml_serde::from_str(&content).map_err(|_| StatusCode::BAD_REQUEST)?;
-        crate::conf_mgr::conf_center::common::validate_gateway_api_source(kind, &raw_yaml)
+        crate::conf_mgr::conf_center::common::validate_gateway_api_source(kind, &raw_json)
             .map_err(|_| StatusCode::BAD_REQUEST)?;
-        let raw_json: serde_json::Value = crate::api::common::parse_resource(&content)?;
-        let version = crate::api::common::gateway_source_version(&raw_yaml).unwrap_or(source.version);
+        let version = crate::api::common::gateway_source_version(&raw_json).unwrap_or(source.version);
         let mut errors = match state.schema_validator.validate_gateway_source(
             edgion_resources::gateway_api_support::GROUP,
             version,
@@ -128,7 +127,7 @@ pub async fn validate_kind(
         ResourceKind::EdgionConfigData => parse_and_serialize::<EdgionConfigData>(&content)?,
         ResourceKind::LinkSys => parse_and_serialize::<LinkSys>(&content)?,
         ResourceKind::Secret => {
-            super::secret_view::validate_write(&super::common::parse_resource(&content)?)?;
+            super::secret_view::validate_write(&raw_json)?;
             parse_and_serialize::<Secret>(&content)?
         }
         ResourceKind::ConfigMap => parse_and_serialize::<ConfigMap>(&content)?,
@@ -154,7 +153,7 @@ pub async fn validate_kind(
         Err(ValidationError::SchemaViolation(msg)) => msg.split("; ").map(str::to_string).collect(),
     };
 
-    // Step 4: the unknown-field walk. `unknown_field_warnings` itself
+    // Step 4: the unknown-field walk. `document_unknown_field_warnings` itself
     // returns an empty list for any kind without a wired schema, so the
     // `unknown_field_check` discriminator is computed independently to keep
     // "checked, clean" distinguishable from "not checked" (the honesty
@@ -163,7 +162,7 @@ pub async fn validate_kind(
         ResourceKind::EdgionPlugins
         | ResourceKind::EdgionStreamPlugins
         | ResourceKind::EdgionConfigData
-        | ResourceKind::LinkSys => ("performed", unknown_field_warnings(kind, &content)),
+        | ResourceKind::LinkSys => ("performed", document_unknown_field_warnings(kind, &raw_json)),
         _ => ("unsupported", Vec::new()),
     };
 

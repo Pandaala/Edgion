@@ -1126,14 +1126,12 @@ fn correction_publication_rejects_intersecting_http_templates() {
 #[test]
 fn correction_owner_fixture_plugins_pass_shared_validation() {
     use crate::resources::edgion_plugins::EdgionPlugins;
-    use serde::Deserialize;
     let fixture = include_str!(
         "../../../../edgion-tests/integration/conf/EdgionPlugins/GrpcJsonTranscoder/60_correction_owners.yaml"
     );
-    for doc in yaml_serde::Deserializer::from_str(fixture) {
-        let value = yaml_serde::Value::deserialize(doc).unwrap();
+    for value in crate::yaml::from_multiple::<serde_json::Value>(fixture).unwrap() {
         if value["kind"].as_str() == Some("EdgionPlugins") {
-            let resource: EdgionPlugins = yaml_serde::from_value(value).unwrap();
+            let resource: EdgionPlugins = serde_json::from_value(value).unwrap();
             assert!(
                 resource.validate_plugins().is_empty(),
                 "{:?}",

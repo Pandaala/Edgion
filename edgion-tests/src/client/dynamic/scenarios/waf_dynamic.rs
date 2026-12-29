@@ -92,7 +92,7 @@ fn supported_retained() -> Box<dyn TestSuite> {
 
 async fn assert_supported_publication(ctx: &ScenarioCtx, profile: &str, detection: bool) -> Result<()> {
     let path = ctx.resolve("updates/to_supported_on/EdgionConfigData_waf-policy.yaml");
-    let expected: Value = yaml_serde::from_str(&tokio::fs::read_to_string(path).await?)?;
+    let expected: Value = edgion_resources::yaml::from_str(&tokio::fs::read_to_string(path).await?)?;
     let expected_refs = &expected["spec"]["data"]["config"]["profiles"][profile]["bundleRefs"];
     for gateway in [false, true] {
         let resource = plugin_resource(ctx, gateway).await?;
@@ -147,7 +147,7 @@ async fn run_supported_segment(ctx: &ScenarioCtx) -> Result<()> {
             assert_supported_publication(ctx, profile, detection).await?;
         }
         let policy_path = ctx.resolve("updates/to_supported_on/EdgionConfigData_waf-policy.yaml");
-        let mut policy: Value = yaml_serde::from_str(&tokio::fs::read_to_string(&policy_path).await?)?;
+        let mut policy: Value = edgion_resources::yaml::from_str(&tokio::fs::read_to_string(&policy_path).await?)?;
         policy["spec"]["data"]["config"]["profiles"]["standard"]["ruleSelection"] =
             serde_json::json!({"include": {"tag": "attack-sqli"}});
         let before = publication_generations(ctx).await?;
@@ -155,7 +155,7 @@ async fn run_supported_segment(ctx: &ScenarioCtx) -> Result<()> {
             anyhow::bail!("expected one published standard CRS generation, found {before:?}");
         };
         let client = crate::dynamic::apply::build_client(&ctx.controller_url)?;
-        crate::dynamic::apply::apply_yaml_documents(&client, &policy_path, &yaml_serde::to_string(&policy)?).await?;
+        crate::dynamic::apply::apply_yaml_documents(&client, &policy_path, &serde_saphyr::to_string(&policy)?).await?;
         wait_rejected_generation(ctx, "ruleSelection.include", retained, &before).await?;
         ctx.assert_phase(SCENARIO, "supported-standard").await?;
         ctx.apply_dir("updates/to_supported_on").await?;
@@ -959,7 +959,7 @@ async fn run_expensive_policy_updates(ctx: &ScenarioCtx, scenario: &'static Scen
             crate::dynamic::apply::apply_yaml_documents(
                 client,
                 &ctx.resolve("expensive-check-policy"),
-                &yaml_serde::to_string(&resource)?,
+                &serde_saphyr::to_string(&resource)?,
             )
             .await
         }
@@ -1081,7 +1081,7 @@ async fn run_inspection_policy_updates(ctx: &ScenarioCtx, scenario: &'static Sce
             crate::dynamic::apply::apply_yaml_documents(
                 client,
                 &ctx.resolve("inspection-storage-policy"),
-                &yaml_serde::to_string(&resource)?,
+                &serde_saphyr::to_string(&resource)?,
             )
             .await?;
             tokio::time::timeout(Duration::from_secs(30), async {

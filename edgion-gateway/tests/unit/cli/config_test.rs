@@ -167,6 +167,10 @@ fn process_config_unknown_field_diagnostics_are_bounded() {
 #[test]
 fn process_config_keeps_strict_substructures_strict() {
     for yaml in [
+        "conf_sync_security: {certs: [{skip_tls: 'true'}]}",
+        "conf_sync_security:\n  certs:\n    - skip_tls: |\n        true\n",
+        "server: {threads: '5'}",
+        "server: {threads: 1_000}",
         "path_normalization:\n  reject_escape_slashes: true\n",
         "path_normalization:\n  reject_escaped_slashes: true\n",
         "request_mirror:\n  max_concurent: 12\n",
@@ -298,21 +302,24 @@ fn test_admin_listen_defaults_to_loopback() {
 #[test]
 fn request_mirror_process_limits_survive_cli_merge() {
     let yaml = "request_mirror:\n  max_concurrent: 17\n  max_buffered_bytes: 8MiB\n";
-    let de = yaml_serde::Deserializer::from_str(yaml);
-    let mut file: EdgionGatewayConfig = yaml_serde::with::singleton_map_recursive::deserialize(de).unwrap();
+    let (mut file, _) = deserialize_process_config(yaml).unwrap();
     EdgionGatewayConfig::merge(&mut file, &EdgionGatewayConfig::default());
     let resolved = file.request_mirror.resolve().unwrap();
     assert_eq!(resolved.max_concurrent, 17);
     assert_eq!(resolved.max_buffered_bytes, 8 * 1024 * 1024);
-    assert!(yaml_serde::from_str::<EdgionGatewayConfig>("request_mirror:\n  max_concurent: 17\n").is_err());
+    assert!(edgion_resources::yaml::from_str::<EdgionGatewayConfig>("request_mirror:\n  max_concurent: 17\n").is_err());
 }
 
 #[test]
 fn access_log_options_use_the_canonical_key_in_root_gateway_yaml() {
-    let canonical: EdgionGatewayConfig = yaml_serde::from_str("access_log_options:\n  includeRawUri: true\n").unwrap();
+    let canonical: EdgionGatewayConfig =
+        edgion_resources::yaml::from_str("access_log_options:\n  includeRawUri: true\n").unwrap();
     assert!(canonical.access_log_options.include_raw_uri);
 
-    assert!(yaml_serde::from_str::<EdgionGatewayConfig>("access_log_options:\n  include_raw_uri: true\n").is_err());
+    assert!(
+        edgion_resources::yaml::from_str::<EdgionGatewayConfig>("access_log_options:\n  include_raw_uri: true\n")
+            .is_err()
+    );
 }
 
 #[test]
@@ -370,7 +377,7 @@ fn test_access_log_sensitive_default_is_replace() {
     // Privacy-by-default: `ext` rendering (and the built-in sensitive
     // fields) follow this mode, so shipping `off` would leave the
     // EdgionGatewayConfig whitelist inert out of the box.
-    let cfg: EdgionGatewayConfig = yaml_serde::from_str("{}").unwrap();
+    let cfg: EdgionGatewayConfig = edgion_resources::yaml::from_str("{}").unwrap();
     assert!(matches!(
         cfg.access_log_sensitive.mode,
         edgion_resources::sensitive::SensitiveMode::Replace
@@ -384,7 +391,7 @@ access_log_sensitive:
   mode: replace
   replace_with: "{MSKED}"
 "#;
-    let cfg: EdgionGatewayConfig = yaml_serde::from_str(yaml_str).unwrap();
+    let cfg: EdgionGatewayConfig = edgion_resources::yaml::from_str(yaml_str).unwrap();
     assert!(matches!(
         cfg.access_log_sensitive.mode,
         edgion_resources::sensitive::SensitiveMode::Replace
@@ -400,7 +407,7 @@ access_log_sensitive:
   wrap_prefix: "<E>"
   wrap_suffix: "</E>"
 "#;
-    let cfg: EdgionGatewayConfig = yaml_serde::from_str(yaml_str).unwrap();
+    let cfg: EdgionGatewayConfig = edgion_resources::yaml::from_str(yaml_str).unwrap();
     assert!(matches!(
         cfg.access_log_sensitive.mode,
         edgion_resources::sensitive::SensitiveMode::Wrap
@@ -420,7 +427,7 @@ fn test_metrics_listen_defaults_to_management_block() {
 fn genai_token_metric_is_disabled_by_default_and_yaml_can_enable_it() {
     assert!(!MetricsConfig::default().genai_tokens.enabled);
 
-    let cfg: MetricsConfig = yaml_serde::from_str(
+    let cfg: MetricsConfig = edgion_resources::yaml::from_str(
         r#"
 genai_tokens:
   enabled: true
@@ -494,7 +501,7 @@ fn admin_token_is_not_serialized() {
         },
         ..Default::default()
     };
-    let serialized = yaml_serde::to_string(&cfg).unwrap();
+    let serialized = serde_saphyr::to_string(&cfg).unwrap();
     assert!(
         !serialized.contains("must-not-leak"),
         "admin_token must not serialize out"
@@ -550,7 +557,7 @@ fn outbound_egress_defaults_are_permissive_and_short_lived() {
 
 #[test]
 fn outbound_egress_parses_from_yaml() {
-    let cfg: GatewayConfig = yaml_serde::from_str(
+    let cfg: GatewayConfig = edgion_resources::yaml::from_str(
         "outbound_egress_block_private: true\noutbound_egress_dns_cache_ttl_ms: 30000\n\
              outbound_http2_max_header_list_size: 65536\n",
     )
@@ -564,7 +571,7 @@ fn outbound_egress_parses_from_yaml() {
 fn outbound_egress_blocked_cidrs_default_empty_and_come_from_config_file_only() {
     assert!(GatewayConfig::default().outbound_egress_blocked_cidrs.is_empty());
     let yaml = "gateway:\n  outbound_egress_blocked_cidrs:\n    - \"100.100.100.200/32\"\n";
-    let mut base: EdgionGatewayConfig = yaml_serde::from_str(yaml).unwrap();
+    let mut base: EdgionGatewayConfig = edgion_resources::yaml::from_str(yaml).unwrap();
     assert_eq!(base.gateway.outbound_egress_blocked_cidrs, vec!["100.100.100.200/32"]);
     // `#[arg(skip)]` and not merged: a CLI-parsed struct cannot clear it.
     EdgionGatewayConfig::merge(&mut base, &EdgionGatewayConfig::default());
@@ -621,7 +628,7 @@ fn wasm_oci_cache_fields_parse_and_default() {
     assert_eq!(cfg.wasm_oci_cache_purge_interval_secs, 60);
     assert_eq!(cfg.wasm_oci_cache_max_bytes, 256 * 1024 * 1024);
     assert_eq!(cfg.wasm_oci_cache_max_entries, 256);
-    let cfg: GatewayConfig = yaml_serde::from_str(
+    let cfg: GatewayConfig = edgion_resources::yaml::from_str(
         "wasm_oci_cache_max_entries: 0\nwasm_oci_cache_ttl_secs: 60\n\
              wasm_oci_cache_purge_interval_secs: 30\nwasm_oci_cache_max_bytes: 0\n",
     )
@@ -633,13 +640,13 @@ fn wasm_oci_cache_fields_parse_and_default() {
     // A zero purge interval parses as-is (no "disable" semantics); the
     // busy-loop guard is a startup clamp in `configure_oci_memory_cache`,
     // not a parse-time rejection.
-    let cfg: GatewayConfig = yaml_serde::from_str("wasm_oci_cache_purge_interval_secs: 0\n").unwrap();
+    let cfg: GatewayConfig = edgion_resources::yaml::from_str("wasm_oci_cache_purge_interval_secs: 0\n").unwrap();
     assert_eq!(cfg.wasm_oci_cache_purge_interval_secs, 0);
     // Pull tuning defaults + YAML override.
     assert_eq!(GatewayConfig::default().wasm_oci_pull_timeout_secs, 60);
     assert_eq!(GatewayConfig::default().wasm_oci_pull_attempts, 3);
     let cfg: GatewayConfig =
-        yaml_serde::from_str("wasm_oci_pull_timeout_secs: 15\nwasm_oci_pull_attempts: 5\n").unwrap();
+        edgion_resources::yaml::from_str("wasm_oci_pull_timeout_secs: 15\nwasm_oci_pull_attempts: 5\n").unwrap();
     assert_eq!(cfg.wasm_oci_pull_timeout_secs, 15);
     assert_eq!(cfg.wasm_oci_pull_attempts, 5);
 }
@@ -653,7 +660,7 @@ fn outbound_egress_fields_come_from_config_file_not_cli() {
     // guards against a regression that re-adds a clap flag for these
     // fields without also wiring `merge()` to honor it.
     let yaml = "gateway:\n  outbound_egress_block_private: true\n  outbound_egress_dns_cache_ttl_ms: 30000\n";
-    let mut base: EdgionGatewayConfig = yaml_serde::from_str(yaml).unwrap();
+    let mut base: EdgionGatewayConfig = edgion_resources::yaml::from_str(yaml).unwrap();
     assert!(base.gateway.outbound_egress_block_private);
     assert_eq!(base.gateway.outbound_egress_dns_cache_ttl_ms, 30_000);
 
@@ -723,8 +730,7 @@ fn check_fips_requirement_err_when_required_but_missing() {
 #[test]
 fn otlp_reference_uses_production_yaml_deserialization() {
     let yaml = "access_log:\n  output:\n    otlp:\n      linkSysRef:\n        namespace: observability\n        name: collector\n";
-    let de = yaml_serde::Deserializer::from_str(yaml);
-    let cfg: EdgionGatewayConfig = yaml_serde::with::singleton_map_recursive::deserialize(de).unwrap();
+    let (cfg, _) = deserialize_process_config(yaml).unwrap();
     let edgion_resources::StringOutput::Otlp { link_sys_ref } = cfg.access_log.output else {
         panic!("expected OTLP reference output");
     };
@@ -744,10 +750,8 @@ fn otlp_invalid_references_fail_every_process_log_output_before_startup() {
                     let mut config = serde_json::json!({});
                     config[log] = serde_json::json!({"enabled": false});
                     config[log][position] = serde_json::json!({"otlp": {"linkSysRef": reference}});
-                    let yaml = yaml_serde::to_string(&config).unwrap();
-                    let de = yaml_serde::Deserializer::from_str(&yaml);
-                    let result: Result<EdgionGatewayConfig, _> =
-                        yaml_serde::with::singleton_map_recursive::deserialize(de);
+                    let yaml = serde_saphyr::to_string(&config).unwrap();
+                    let result = deserialize_process_config(&yaml).map(|(config, _)| config);
                     let error = result
                         .expect_err("invalid OTLP reference must fail config loading")
                         .to_string();
@@ -773,8 +777,7 @@ fn otlp_inline_process_configuration_is_rejected() {
         let yaml = format!(
                 "access_log:\n  output:\n    otlp:\n      linkSysRef: {{namespace: default, name: collector}}\n      {inline}\n"
             );
-        let de = yaml_serde::Deserializer::from_str(&yaml);
-        let result: Result<EdgionGatewayConfig, _> = yaml_serde::with::singleton_map_recursive::deserialize(de);
+        let result = deserialize_process_config(&yaml).map(|(config, _)| config);
         let error = result.expect_err("inline OTLP fields must be rejected").to_string();
         assert!(!error.contains("private-sentinel"));
     }
@@ -875,27 +878,28 @@ fn gateway_config_deserializes_fips_policy() {
     use crate::tls::fips_profile::FipsPolicyMode;
 
     let yaml = "fips_policy: auto\n";
-    let parsed: GatewayConfig = yaml_serde::from_str(yaml).unwrap();
+    let parsed: GatewayConfig = edgion_resources::yaml::from_str(yaml).unwrap();
     assert_eq!(parsed.fips_policy, Some(FipsPolicyMode::Auto));
 
-    // Bare `on` resolves to a YAML boolean, so it must be quoted to reach
-    // the string parser.
+    // Both quoted and bare policy names are strings.
+    let bare: GatewayConfig = edgion_resources::yaml::from_str("fips_policy: on").unwrap();
+    assert_eq!(bare.fips_policy, Some(FipsPolicyMode::On));
     let yaml = "fips_policy: \"on\"\n";
-    let parsed: GatewayConfig = yaml_serde::from_str(yaml).unwrap();
+    let parsed: GatewayConfig = edgion_resources::yaml::from_str(yaml).unwrap();
     assert_eq!(parsed.fips_policy, Some(FipsPolicyMode::On));
 
     // Omitted => None => the startup path applies Auto.
-    let parsed: GatewayConfig = yaml_serde::from_str("{}").unwrap();
+    let parsed: GatewayConfig = edgion_resources::yaml::from_str("{}").unwrap();
     assert_eq!(parsed.fips_policy, None);
 
     // No compatibility layer: a YAML boolean is rejected outright.
     let yaml = "fips_policy: true\n";
-    assert!(yaml_serde::from_str::<GatewayConfig>(yaml).is_err());
+    assert!(edgion_resources::yaml::from_str::<GatewayConfig>(yaml).is_err());
 }
 
 #[test]
 fn response_cache_restart_budget_parses_from_the_gateway_file() {
-    let parse = |yaml: &str| yaml_serde::from_str::<EdgionGatewayConfig>(yaml);
+    let parse = |yaml: &str| edgion_resources::yaml::from_str::<EdgionGatewayConfig>(yaml);
     let default = parse("{}").unwrap().response_cache;
     assert_eq!(default.total_bytes, 128 * 1024 * 1024);
     assert!(default.validate().is_ok());
@@ -922,7 +926,7 @@ fn response_cache_restart_budget_parses_from_the_gateway_file() {
 
 #[test]
 fn wasm_resource_limits_parse_strictly_and_keep_defaults() {
-    let cfg: GatewayConfig = yaml_serde::from_str(
+    let cfg: GatewayConfig = edgion_resources::yaml::from_str(
         "wasm_limits:\n  guest_memory_bytes: 1048576\n  max_idle_guest_memory_bytes: 65536\n  max_preparations: 2\n",
     )
     .unwrap();
@@ -941,7 +945,10 @@ fn wasm_resource_limits_parse_strictly_and_keep_defaults() {
         "wasm_limits: {guest_memory_bytes: -1}",
         "wasm_limits: {max_instances: null}",
     ] {
-        assert!(yaml_serde::from_str::<GatewayConfig>(invalid).is_err(), "{invalid}");
+        assert!(
+            edgion_resources::yaml::from_str::<GatewayConfig>(invalid).is_err(),
+            "{invalid}"
+        );
     }
 }
 
@@ -973,12 +980,12 @@ fn channel_fixture_yaml(path: &str) -> String {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let yaml = std::fs::read_to_string(root.join(path)).unwrap();
     if path.ends_with("configmap.yaml") {
-        let configmap: yaml_serde::Value = yaml_serde::from_str(&yaml).unwrap();
+        let configmap: serde_json::Value = edgion_resources::yaml::from_str(&yaml).unwrap();
         configmap["data"]
-            .as_mapping()
+            .as_object()
             .unwrap()
             .values()
-            .filter_map(yaml_serde::Value::as_str)
+            .filter_map(serde_json::Value::as_str)
             .find(|value| value.contains("conf_sync_security:"))
             .expect("ConfigMap must contain the binary configuration")
             .to_string()
@@ -1120,4 +1127,20 @@ fn max_downstream_connections_cli_overrides_file_and_absent_cli_keeps_file() {
     cli.server.max_downstream_connections = std::num::NonZeroU64::new(7);
     EdgionGatewayConfig::merge(&mut base, &cli);
     assert_eq!(base.server.max_downstream_connections.map(|v| v.get()), Some(7));
+}
+
+#[test]
+fn process_config_empty_server_keeps_defaults_and_real_paths() {
+    let (config, unknown) = deserialize_process_config("server:\n  # no overrides\n").unwrap();
+    assert_eq!(config.server.threads, None);
+    assert!(unknown.paths().next().is_none());
+    for key in ["server", "logging", "gateway", "metrics", "access_log"] {
+        let (_, unknown) = deserialize_process_config(&format!("{key}:\n  # no overrides\n")).unwrap();
+        assert!(unknown.paths().next().is_none());
+        assert!(deserialize_process_config(&format!("{key}: null")).is_err());
+    }
+    let (config, unknown) = deserialize_process_config("server: {threads: 2, typo: true}").unwrap();
+    assert_eq!(config.server.threads, Some(2));
+    assert_eq!(unknown.paths().collect::<Vec<_>>(), vec!["server.typo"]);
+    assert!(deserialize_process_config("access_log: {output: {localFile: {}, kafka: {}}}").is_err());
 }

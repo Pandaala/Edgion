@@ -23,7 +23,7 @@ Preserve GEP-2257 millisecond precision when resolving the intervals.
 
 ## Kubernetes metadata and complete policy precedence
 
-Kube 4.2 / k8s-openapi 0.28 represents metadata with
+Kube 5.3 / k8s-openapi 0.29 represents metadata with
 `k8s_openapi::jiff::Timestamp`. Keep that type through Controller precedence
 indices, `PreparedPolicyPrecedence` and Gateway arbitration. The prepared carrier
 preserves nanoseconds even though Kubernetes `Time` serialization rounds metadata

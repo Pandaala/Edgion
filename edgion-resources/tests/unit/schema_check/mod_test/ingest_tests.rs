@@ -562,16 +562,14 @@ fn migrated_geo_fixtures_decode_through_canonical_resource_wire() {
         "k8s/conf/TLSRoute/GeoRestriction/00_EdgionConfigData_geo-tls-cidrs.yaml",
         "k8s/conf/TLSRoute/GeoRestriction/resources.yaml",
     ];
-    use serde::Deserialize;
     let mut list_count = 0;
     let mut plugin_count = 0;
     for file in files {
         let text = std::fs::read_to_string(root.join(file)).unwrap();
-        for document in yaml_serde::Deserializer::from_str(&text) {
-            let value = yaml_serde::Value::deserialize(document).unwrap();
+        for value in crate::yaml::from_multiple::<serde_json::Value>(&text).unwrap() {
             match value["kind"].as_str() {
                 Some("EdgionConfigData") => {
-                    let data: crate::EdgionConfigData = yaml_serde::from_value(value).unwrap();
+                    let data: crate::EdgionConfigData = serde_json::from_value(value).unwrap();
                     let crate::resources::edgion_config_data::ConfigEntry::IpList(list) = data.spec.data else {
                         panic!("named Geo fixture must be an IpList")
                     };
@@ -588,11 +586,11 @@ fn migrated_geo_fixtures_decode_through_canonical_resource_wire() {
                     list_count += 1;
                 }
                 Some("EdgionPlugins") => {
-                    let _: crate::EdgionPlugins = yaml_serde::from_value(value).unwrap();
+                    let _: crate::EdgionPlugins = serde_json::from_value(value).unwrap();
                     plugin_count += 1;
                 }
                 Some("EdgionStreamPlugins") => {
-                    let _: crate::EdgionStreamPlugins = yaml_serde::from_value(value).unwrap();
+                    let _: crate::EdgionStreamPlugins = serde_json::from_value(value).unwrap();
                     plugin_count += 1;
                 }
                 _ => {}
@@ -606,8 +604,8 @@ fn migrated_geo_fixtures_decode_through_canonical_resource_wire() {
 #[test]
 fn generated_geo_cidr_literals_use_reference_objects_and_decode_canonically() {
     fn check(text: &str, is_stream: bool, expected_list: &str) {
-        let node: yaml_serde::Value = yaml_serde::from_str(text).expect("generated CIDR template YAML");
-        let configs: Vec<yaml_serde::Value> = if let Some(entries) = node.as_sequence() {
+        let node: serde_json::Value = crate::yaml::from_str(text).expect("generated CIDR template YAML");
+        let configs: Vec<serde_json::Value> = if let Some(entries) = node.as_array() {
             entries
                 .iter()
                 .filter(|entry| entry["type"].as_str() == Some("GeoIpLocation"))
@@ -616,7 +614,7 @@ fn generated_geo_cidr_literals_use_reference_objects_and_decode_canonically() {
         } else if node["kind"].as_str().is_some() {
             let field = if is_stream { "plugins" } else { "requestPlugins" };
             node["spec"][field]
-                .as_sequence()
+                .as_array()
                 .unwrap()
                 .iter()
                 .filter(|entry| entry["type"].as_str() == Some("GeoIpLocation"))
@@ -628,7 +626,7 @@ fn generated_geo_cidr_literals_use_reference_objects_and_decode_canonically() {
         assert!(!configs.is_empty());
         for config in configs {
             let config: crate::resources::edgion_plugins::plugin_configs::GeoIpLocationConfig =
-                yaml_serde::from_value(config).unwrap();
+                serde_json::from_value(config).unwrap();
             assert!(config.check_fields(is_stream).is_none(), "valid authored CIDR template");
             for rule in config
                 .deny_rule_groups
@@ -684,15 +682,15 @@ fn generated_geo_cidr_literals_use_reference_objects_and_decode_canonically() {
         if !text.contains("key: cidr\n") {
             continue;
         }
-        let node: yaml_serde::Value = yaml_serde::from_str(text).unwrap();
+        let node: serde_json::Value = crate::yaml::from_str(text).unwrap();
         let field = if node["kind"].as_str() == Some("EdgionStreamPlugins") {
             "plugins"
         } else {
             "requestPlugins"
         };
-        for entry in node["spec"][field].as_sequence().unwrap() {
+        for entry in node["spec"][field].as_array().unwrap() {
             let config: crate::resources::edgion_plugins::plugin_configs::GeoIpLocationConfig =
-                yaml_serde::from_value(entry["config"].clone()).unwrap();
+                serde_json::from_value(entry["config"].clone()).unwrap();
             assert!(config.check_fields(field == "plugins").is_none());
             let rule = &config.deny_rule_groups[0].rules[0];
             assert!(rule.values.is_empty());

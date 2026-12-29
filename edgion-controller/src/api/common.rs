@@ -99,15 +99,14 @@ pub fn validate_gateway_api_raw(
     else {
         return Ok(());
     };
-    let value: serde_json::Value = parse_resource(content)?;
-    let raw: yaml_serde::Value = yaml_serde::from_str(content).map_err(|_| StatusCode::BAD_REQUEST)?;
-    crate::conf_mgr::conf_center::common::validate_gateway_api_source(kind, &raw)
+    let value: serde_json::Value = edgion_resources::yaml::document(content).map_err(|_| StatusCode::BAD_REQUEST)?;
+    crate::conf_mgr::conf_center::common::validate_gateway_api_source(kind, &value)
         .map_err(|_| StatusCode::BAD_REQUEST)?;
     validate_gateway_rule_count(kind, &value)?;
     if is_k8s_mode {
         return Ok(());
     }
-    let version = gateway_source_version(&raw).unwrap_or(source.version);
+    let version = gateway_source_version(&value).unwrap_or(source.version);
     validator
         .validate_gateway_source(
             edgion_resources::gateway_api_support::GROUP,
@@ -121,9 +120,9 @@ pub fn validate_gateway_api_raw(
         })
 }
 
-pub fn gateway_source_version(raw: &yaml_serde::Value) -> Option<&str> {
+pub fn gateway_source_version(raw: &serde_json::Value) -> Option<&str> {
     raw.get("apiVersion")
-        .and_then(yaml_serde::Value::as_str)
+        .and_then(serde_json::Value::as_str)
         .and_then(|api_version| api_version.strip_prefix("gateway.networking.k8s.io/"))
 }
 
@@ -201,11 +200,11 @@ pub fn map_writer_error(e: ConfWriterError) -> StatusCode {
             );
             StatusCode::CONFLICT
         }
-        ConfWriterError::ParseError { context, source } => {
+        ConfWriterError::ParseError { context, .. } => {
+            // Decoder and serializer errors may quote values from the resource.
             tracing::warn!(
                 component = "unified_api",
                 context = %context,
-                error = %source,
                 "Parse error"
             );
             StatusCode::BAD_REQUEST
@@ -274,7 +273,7 @@ where
     }
 
     // Fall back to YAML
-    yaml_serde::from_str::<T>(body).map_err(|e| {
+    edgion_resources::yaml::resource::<T>(body).map_err(|e| {
         let location = e.location();
         tracing::warn!(
             component = "unified_api",
@@ -302,15 +301,28 @@ where
 /// the non-fatal contract the FS/etcd loader seam uses. The write must never
 /// be blocked by this diagnostic: unknown-field detection warns, never rejects.
 pub fn unknown_field_warnings(kind: ResourceKind, content: &str) -> Vec<String> {
+    if !matches!(
+        kind,
+        ResourceKind::EdgionPlugins
+            | ResourceKind::EdgionStreamPlugins
+            | ResourceKind::EdgionConfigData
+            | ResourceKind::LinkSys
+    ) {
+        return Vec::new();
+    }
+    let Ok(document) = edgion_resources::yaml::document(content) else {
+        return Vec::new();
+    };
+    document_unknown_field_warnings(kind, &document)
+}
+
+pub(super) fn document_unknown_field_warnings(kind: ResourceKind, document: &serde_json::Value) -> Vec<String> {
     let schema = match kind {
         ResourceKind::EdgionPlugins => edgion_resources::edgion_plugins_spec_schema(),
         ResourceKind::EdgionStreamPlugins => edgion_resources::edgion_stream_plugins_spec_schema(),
         ResourceKind::EdgionConfigData => edgion_resources::edgion_config_data_spec_schema(),
         ResourceKind::LinkSys => edgion_resources::link_sys_spec_schema(),
         _ => return Vec::new(),
-    };
-    let Ok(document) = parse_resource::<serde_json::Value>(content) else {
-        return Vec::new();
     };
     let Some(spec) = document.get("spec") else {
         return Vec::new();
@@ -377,11 +389,11 @@ pub fn expected_resource_version(headers: &HeaderMap, body: &str) -> Result<Opti
         return Ok(Some(value.to_string()));
     }
 
-    let resource: yaml_serde::Value = yaml_serde::from_str(body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let resource: serde_json::Value = edgion_resources::yaml::document(body).map_err(|_| StatusCode::BAD_REQUEST)?;
     Ok(resource
         .get("metadata")
         .and_then(|metadata| metadata.get("resourceVersion"))
-        .and_then(yaml_serde::Value::as_str)
+        .and_then(serde_json::Value::as_str)
         .map(str::to_string))
 }
 

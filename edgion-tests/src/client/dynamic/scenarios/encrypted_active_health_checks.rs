@@ -115,7 +115,7 @@ async fn apply(ctx: &ScenarioCtx, document: Value) -> Result<()> {
     crate::dynamic::apply::apply_yaml_documents(
         &client,
         Path::new("encrypted-active-health-runtime.yaml"),
-        &yaml_serde::to_string(&document)?,
+        &serde_saphyr::to_string(&document)?,
     )
     .await
 }

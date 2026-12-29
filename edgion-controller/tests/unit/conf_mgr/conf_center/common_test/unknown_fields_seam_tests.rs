@@ -240,39 +240,16 @@ spec:
     );
 }
 
-/// The non-fatal guarantee: a document parsed as a `yaml_serde::Value`
-/// but cannot convert to `serde_json::Value` (a non-string mapping key, which
-/// JSON has no representation for) must still load successfully via the normal
-/// typed parse — the diagnostic just skips itself instead of failing the load.
-/// This guarantee is tested directly against the seam helper
-/// rather than through `parse_resource_content`'s full round trip: a
-/// document with a mapping key that is itself a YAML sequence (`? [a, b]`)
-/// parses fine into `yaml_serde::Value` (YAML permits non-scalar keys),
-/// but JSON has no representation for a non-string object key, so
-/// `serde_json::to_value` fails on it — the exact failure shape this
-/// non-fatal seam guards against.
-///
-/// This cannot be exercised through `parse_resource_content`'s normal
-/// entry point: a struct field's key deserializer requires a string
-/// identifier regardless of whether the field is recognized, so any
-/// document with a non-scalar top-level key fails the typed parse itself
-/// (`yaml_serde::from_str::<K>`) before this seam ever runs — i.e. the
-/// class of document that breaks the JSON round-trip is already rejected
-/// upstream, and the seam's non-fatal skip is defense-in-depth for that
-/// gap rather than something reachable end-to-end today. Calling the
-/// helper directly with an already-parsed clean object isolates exactly
-/// the required behavior: the check skips itself and leaves the
-/// object's `unknown_fields` untouched.
+/// A complex YAML key has no JSON representation. A failed diagnostic
+/// projection must not invalidate an already typed resource.
 #[test]
 fn json_conversion_failure_is_skipped_and_leaves_object_untouched() {
     let mut parsed: EdgionPlugins = parse_resource_content(CLEAN_PLUGINS).expect("clean document must parse");
     let unconvertible_content = "? [a, b]\n: nested-key-seq\n";
 
-    super::populate_unknown_fields_non_fatal(
-        edgion_resources::ResourceKind::EdgionPlugins,
-        &yaml_serde::from_str(unconvertible_content).unwrap(),
-        &mut parsed,
-    );
+    let projection = edgion_resources::yaml::document(unconvertible_content);
+    assert!(projection.is_err());
+    super::populate_unknown_fields_non_fatal(edgion_resources::ResourceKind::EdgionPlugins, projection, &mut parsed);
 
     assert!(
         parsed.spec.unknown_fields.is_empty(),
@@ -298,19 +275,47 @@ spec:
 }
 
 #[test]
+fn offline_extension_with_complex_key_retains_resource_identity() {
+    let source = format!("{CLEAN_PLUGINS}future:\n  ? [a, b]\n  : value\n");
+    let metadata = edgion_resources::resource::meta::extract_resource_metadata(&source).unwrap();
+    let resource = super::parse_resource_content_offline::<EdgionPlugins>(&source).unwrap();
+    assert_eq!(metadata.name, resource.metadata.name);
+    assert!(resource.spec.unknown_fields.is_empty());
+}
+
+#[test]
+fn offline_parser_diagnostic_does_not_disclose_authored_values() {
+    let source = CLEAN_PLUGINS.replace("requestPlugins:", "requestPlugins: private-sentinel\n  ignored:");
+    let error = super::parse_resource_content_offline::<EdgionPlugins>(&source).unwrap_err();
+    assert!(error.to_string().contains("invalid YAML"));
+    assert!(!error.to_string().contains("private-sentinel"));
+}
+
+#[test]
 fn advisory_kinds_preserve_raw_failure_precedence_and_text_type_errors() {
     let duplicate = CLEAN_PLUGINS.replace("name: clean-plugins", "name: first\n  name: second");
-    let expected = yaml_serde::from_str::<yaml_serde::Value>(&duplicate).unwrap_err();
+    let expected = edgion_resources::yaml::document(&duplicate).unwrap_err();
     let actual = parse_resource_content::<EdgionPlugins>(&duplicate).unwrap_err();
     assert_eq!(actual.to_string(), expected.to_string());
 
     let invalid = CLEAN_PLUGINS.replace("requestPlugins:", "requestPlugins: invalid\n  ignored:");
-    assert!(yaml_serde::from_str::<yaml_serde::Value>(&invalid).is_ok());
-    let expected = yaml_serde::from_str::<EdgionPlugins>(&invalid).unwrap_err();
+    assert!(edgion_resources::yaml::from_str::<serde_json::Value>(&invalid).is_ok());
+    let expected = edgion_resources::yaml::from_str::<EdgionPlugins>(&invalid).unwrap_err();
     let actual = parse_resource_content::<EdgionPlugins>(&invalid).unwrap_err();
     assert_eq!(actual.to_string(), expected.to_string());
     assert_eq!(
         actual.location().map(|p| (p.line(), p.column())),
         expected.location().map(|p| (p.line(), p.column()))
     );
+}
+
+#[test]
+fn offline_config_map_preserves_distinct_string_keys() {
+    use k8s_openapi::api::core::v1::ConfigMap;
+    let source = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: sample}\ndata: {0x10: hex, 16: decimal}";
+    let config = super::parse_resource_content_offline::<ConfigMap>(source).unwrap();
+    let data = config.data.unwrap();
+    assert_eq!(data["0x10"], "hex");
+    assert_eq!(data["16"], "decimal");
+    assert!(super::parse_resource_content_offline::<ConfigMap>(&source.replace("0x10", "'16'")).is_err());
 }

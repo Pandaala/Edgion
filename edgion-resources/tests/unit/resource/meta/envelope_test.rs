@@ -87,6 +87,17 @@ fn envelope_requires_metadata_presence_without_validating_its_shape() {
 #[test]
 fn envelope_keeps_duplicate_key_parser_behavior() {
     assert!(extract_resource_metadata("kind: Service\nkind: HTTPRoute\nmetadata: {}").is_none());
-    // The JSON fallback also targets yaml_serde::Value and rejects duplicates.
+    // JSON input must pass the same duplicate-key checks as YAML.
     assert!(extract_resource_metadata(r#"{"kind":"Service","kind":"HTTPRoute","metadata":{}}"#).is_none());
+}
+
+#[test]
+fn envelope_ignores_unrelated_complex_keys_but_rejects_duplicate_string_keys() {
+    let header = "kind: EdgionPlugins\nmetadata: {name: route}\n";
+    let extra = format!("{header}future:\n  ? [a, b]\n  : value\n");
+    assert_eq!(
+        extract_resource_metadata(&extra).unwrap().name.as_deref(),
+        Some("route")
+    );
+    assert!(extract_resource_metadata(&format!("{header}data: {{8080: a, '8080': b}}")).is_none());
 }

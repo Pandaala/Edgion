@@ -87,7 +87,7 @@ fn inspect(path: &Path, format: InspectFormat) -> Result<()> {
     match format {
         InspectFormat::Text => print!("{}", inspect_text(&report)),
         InspectFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
-        InspectFormat::Yaml => print!("{}", yaml_serde::to_string(&report)?),
+        InspectFormat::Yaml => print!("{}", serde_saphyr::to_string(&report)?),
     }
     if !report.compatible {
         bail!("Wasm module is incompatible; see the report above");
@@ -144,7 +144,7 @@ fn convert_envoy_file(path: &Path, format: ConfigFormat, report_path: Option<&Pa
     let report_json = serde_json::to_vec_pretty(&outcome.report).context("failed to serialize conversion report")?;
     let output = match (&outcome.config, format) {
         (Some(config), ConfigFormat::Yaml) => {
-            Some(yaml_serde::to_string(config).context("failed to serialize generated Wasm configuration")?)
+            Some(serde_saphyr::to_string(config).context("failed to serialize generated Wasm configuration")?)
         }
         (Some(config), ConfigFormat::Json) => {
             Some(serde_json::to_string_pretty(config).context("failed to serialize generated Wasm configuration")?)
@@ -374,18 +374,18 @@ impl ReportBuilder {
 
 fn convert_envoy(input: &[u8]) -> ConversionOutcome {
     let mut report = ReportBuilder::new(input);
-    let value: Value = match yaml_serde::from_slice(input) {
-        Ok(value) => value,
-        Err(_) => {
-            report.blocker(
-                "input_parse_failed",
-                "/",
-                None,
-                "Input is not valid YAML or JSON for the supported Envoy v3 shape.",
-                "Provide one HTTP Wasm filter wrapper, typed_config, or bare v3 PluginConfig.",
-            );
-            return report.finish(None);
-        }
+    let Some(value) = std::str::from_utf8(input)
+        .ok()
+        .and_then(|text| edgion_resources::yaml::document(text).ok())
+    else {
+        report.blocker(
+            "input_parse_failed",
+            "/",
+            None,
+            "Input is not valid YAML or JSON for the supported Envoy v3 shape.",
+            "Provide one HTTP Wasm filter wrapper, typed_config, or bare v3 PluginConfig.",
+        );
+        return report.finish(None);
     };
     let Some(plugin) = parse_supported_input(value, &mut report) else {
         return report.finish(None);

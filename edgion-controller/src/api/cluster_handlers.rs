@@ -139,11 +139,15 @@ pub async fn update_cluster(
     // claims a different name, desynchronizing storage and the running cache. An
     // absent body name defers to the URL value. (K8s API server rejects the same
     // mismatch.)
-    if let Some(metadata) = edgion_resources::resource::meta::extract_resource_metadata(&content) {
-        if metadata.name.is_some_and(|meta_name| meta_name != name) {
+    // If-Match can supply the precondition without parsing the body. A failed
+    // document projection must never be treated as an omitted name.
+    let document = edgion_resources::yaml::document(&content).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if let Some(value) = document.pointer("/metadata/name") {
+        if !value.is_null() && value.as_str() != Some(name.as_str()) {
             return Err(StatusCode::BAD_REQUEST);
         }
     }
+    drop(document);
 
     // Parse, validate, and persist using update_one (fails if not exists)
     // In K8s mode: skip validation (K8s API Server validates) and don't update version

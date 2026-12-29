@@ -698,7 +698,7 @@ pub(crate) async fn verify_response_keys(ctx: &crate::dynamic::ScenarioCtx) -> R
     use serde_json::{json, Value};
 
     let path = ctx.resolve("updates/disable/10_EdgionPlugins.yaml");
-    let base: Value = yaml_serde::from_str(&tokio::fs::read_to_string(&path).await?)?;
+    let base: Value = edgion_resources::yaml::from_str(&tokio::fs::read_to_string(&path).await?)?;
     let client = build_client(&ctx.controller_url)?;
     for (index, (header, rate, script)) in [
         (Some("one"), Some("100mb"), Some("first")),
@@ -726,7 +726,7 @@ pub(crate) async fn verify_response_keys(ctx: &crate::dynamic::ScenarioCtx) -> R
                 "name":value, "source":format!("resp.set_header(\"x-async-stage\", \"{value}\")")
             }}]);
         }
-        apply_yaml_documents(&client, &path, &yaml_serde::to_string(&resource)?).await?;
+        apply_yaml_documents(&client, &path, &serde_saphyr::to_string(&resource)?).await?;
         let published = |observed: &Value| {
             ["responseHeaderPlugins", "responseBodyPlugins", "asyncResponsePlugins"]
                 .iter()
@@ -1117,7 +1117,7 @@ mod tests {
             "DynamicTest/updates/body-filter/10_EdgionPlugins.yaml",
         ] {
             let text = std::fs::read_to_string(root.join(path)).unwrap();
-            let plugins: edgion_resources::EdgionPlugins = yaml_serde::from_str(&text).unwrap();
+            let plugins: edgion_resources::EdgionPlugins = edgion_resources::yaml::from_str(&text).unwrap();
             assert!(plugins.validate_plugins().is_empty(), "invalid typed fixture {path}");
             assert!(plugins.spec.request_plugins.as_ref().unwrap().iter().any(|entry| {
                 matches!(&entry.plugin, edgion_resources::EdgionPlugin::KeyAuth(config)
@@ -1137,7 +1137,7 @@ mod tests {
             "DynamicTest/updates/public-get/10_EdgionPlugins.yaml",
         ] {
             let text = std::fs::read_to_string(root.join(path)).unwrap();
-            let plugins: edgion_resources::EdgionPlugins = yaml_serde::from_str(&text).unwrap();
+            let plugins: edgion_resources::EdgionPlugins = edgion_resources::yaml::from_str(&text).unwrap();
             assert!(plugins.validate_plugins().is_empty(), "invalid typed fixture {path}");
             assert!(
                 plugins.spec.request_plugins.as_ref().unwrap().iter().any(|entry| {

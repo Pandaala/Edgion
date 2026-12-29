@@ -10,7 +10,7 @@ const CONNECTION: StreamStages = StreamStages {
 
 fn source() -> Arc<EdgionStreamPlugins> {
     Arc::new(
-        yaml_serde::from_str(
+        edgion_resources::yaml::from_str(
             r#"
 apiVersion: edgion.io/v1alpha1
 kind: EdgionStreamPlugins
@@ -30,7 +30,7 @@ spec:
 }
 
 fn policy(action: &str) -> CompiledPluginPolicy {
-    yaml_serde::from_str::<PluginPolicyConfig>(&format!(
+    edgion_resources::yaml::from_str::<PluginPolicyConfig>(&format!(
         "deny:\n  - name: stream/ConnectionRateLimit\n    action: {action}"
     ))
     .unwrap()
@@ -123,7 +123,7 @@ async fn denied_and_unreferenced_stages_never_construct_entries() {
 async fn failed_entries_stay_fail_closed_and_do_not_pollute_bypassed_scope() {
     let mut source = (*source()).clone();
     source.spec.plugins = Some(
-        yaml_serde::from_str(
+        edgion_resources::yaml::from_str(
             r#"
 - type: GeoIpLocation
   config: {}
@@ -143,11 +143,12 @@ async fn failed_entries_stay_fail_closed_and_do_not_pollute_bypassed_scope() {
         invalid.stream_plugin_runtime.run(&context).await,
         StreamPluginResult::Deny(_)
     ));
-    let bypass =
-        yaml_serde::from_str::<PluginPolicyConfig>("deny:\n  - name: stream/GeoIpLocation\n    action: bypass")
-            .unwrap()
-            .compile()
-            .unwrap();
+    let bypass = edgion_resources::yaml::from_str::<PluginPolicyConfig>(
+        "deny:\n  - name: stream/GeoIpLocation\n    action: bypass",
+    )
+    .unwrap()
+    .compile()
+    .unwrap();
     let scoped = generation.compile(&bypass, CONNECTION);
     assert!(scoped.stream_plugin_runtime.is_empty());
     generation.release_unneeded_entries(&generation.demand(&bypass, CONNECTION));

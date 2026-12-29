@@ -78,7 +78,7 @@ fn check_worker_recovery(mutation: Mutation) {
             let sidecar = FileSystemStatusHandler::status_path(&path);
             std::fs::write(&sidecar, "{}").unwrap();
             let content = "apiVersion: gateway.networking.k8s.io/v1\nkind: GatewayClass\nmetadata: {name: edge}\nspec: {controllerName: example.com/test}";
-            let read_status = || yaml_serde::from_slice::<serde_json::Value>(&std::fs::read(&sidecar).unwrap()).unwrap();
+            let read_status = || edgion_resources::yaml::from_slice::<serde_json::Value>(&std::fs::read(&sidecar).unwrap()).unwrap();
             let gate = Arc::new(BeforeStatusIo::default());
             let first = Cell::new(true);
             let (started, mut generations) = mpsc::unbounded_channel();
@@ -97,7 +97,7 @@ fn check_worker_recovery(mutation: Mutation) {
                 let processor = Arc::new(ResourceProcessor::new(kind, 8, Arc::new(handler), runtime.clone()));
                 runtime.processor_registry.register(processor.clone());
                 if old && matches!(mutation, Mutation::Delete) {
-                    processor.save(yaml_serde::from_str(content).unwrap());
+                    processor.save(edgion_resources::yaml::from_str(content).unwrap());
                 }
                 let (events, rx) = mpsc::channel(4);
                 let controller = backend.launch(kind, processor, rx, signal);

@@ -7,9 +7,9 @@
 //! is byte-for-byte one of the shared constants. A legitimately new grammar
 //! must be added as a shared constant first, then listed here.
 
+use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
-use yaml_serde::Value;
 
 /// Recursively collect every string value stored under a `pattern` key.
 ///
@@ -19,9 +19,9 @@ use yaml_serde::Value;
 /// descended into, not collected.
 fn collect_patterns(node: &Value, out: &mut Vec<String>) {
     match node {
-        Value::Mapping(map) => {
+        Value::Object(map) => {
             for (k, v) in map {
-                if k.as_str() == Some("pattern") {
+                if k == "pattern" {
                     if let Some(s) = v.as_str() {
                         out.push(s.to_string());
                         continue;
@@ -30,7 +30,7 @@ fn collect_patterns(node: &Value, out: &mut Vec<String>) {
                 collect_patterns(v, out);
             }
         }
-        Value::Sequence(seq) => {
+        Value::Array(seq) => {
             for v in seq {
                 collect_patterns(v, out);
             }
@@ -67,7 +67,7 @@ fn edgion_crd_patterns_are_canonical() {
         }
         checked_files += 1;
         let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
-        let doc: Value = yaml_serde::from_str(&text).unwrap_or_else(|e| panic!("parse {path:?}: {e}"));
+        let doc: Value = edgion_resources::yaml::from_str(&text).unwrap_or_else(|e| panic!("parse {path:?}: {e}"));
         let mut patterns = Vec::new();
         collect_patterns(&doc, &mut patterns);
         for pattern in patterns {

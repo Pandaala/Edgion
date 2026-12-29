@@ -43,6 +43,32 @@ maintenance warning.
   client uses rustls without OpenSSL. Package matches alone do not establish
   reachability of every advisory through an Edgion request.
 
+## YAML dependency and decoding checks
+
+For `resolve-october-2026-supply-chain-advisories`, check the complete reverse
+tree for [RUSTSEC-2024-0449](https://rustsec.org/advisories/RUSTSEC-2024-0449.html).
+Kube 4.2.1 already used serde-saphyr 0.0.29. The coordinated move to Kube 5.3
+and k8s-openapi 0.29 retains the v1_34 target and resolves serde-saphyr 2.2
+with Edgion. No Kube major upgrade was required to remove unsafe-libyaml.
+Check kubeconfig context selection, trust roots, retry settings and redaction
+of YAML errors, including their source chains. Kube emits a trace of parse
+errors before in-cluster fallback. Keep TRACE from `kube_client::config` out
+of the system log even if inference ultimately succeeds.
+
+The shared Edgion decoder preserves literal merge keys, strict boolean and
+numeric fields, and recursive string-key checks for resource documents.
+Compare shipped configuration and multi-document manifests after parser
+upgrades. Check the CLI diff and Controller on distinct numeric-looking keys
+and reject duplicate projected keys. The December 29 comparison of 3,781
+repository YAML files found matching generic values and successful round trips.
+This does not establish equivalence for arbitrary inputs or typed loaders.
+
+At fork revision `9eb88ed1`, `pingora-core` still pulls in `serde_yaml` and
+`unsafe-libyaml`. The published fork revision `9fb6ca2d` uses serde-saphyr
+2.2 in `pingora-core`. When Edgion adopts that change, recheck the canonical
+Git lock and rerun raw audit, strict audit and deny. A passing standalone
+fork test cannot close the consumer advisory.
+
 ## Verification and re-evaluation
 
 On 2026-12-28, `cargo audit --json` against RustSec database `a2b2d223`

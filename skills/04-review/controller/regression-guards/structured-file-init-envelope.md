@@ -39,11 +39,13 @@ Direct reuse materializes a transient Value during each cold scan lookup and
 releases it before returning. No opaque tree is retained or cloned into the
 snapshot. A lightweight visitor could reduce transient allocations, but would
 need to preserve YAML aliases/tags, non-string values, duplicate-key handling and
-JSON fallback. No measured scan cost justifies that additional semantic owner.
+the shared YAML/JSON policy. No measured scan cost justifies that additional semantic owner.
 Reconsider only with profiling and review of the shared envelope boundary.
 
-The existing helper requires metadata presence, not object shape. It attempts
-YAML first and falls back to JSON on parse failure. Missing/non-string kind fields
+The existing helper requires metadata presence, not object shape. It uses
+`yaml::document` for both formats so duplicate string keys cannot be hidden by a
+second JSON parse. Unexpected type or structure errors, such as a complex YAML
+key in an unused extension, allow a typed header read. Missing/non-string kind fields
 remain absent; unknown kind names fail mapping. Malformed documents and missing
 metadata now stop at scan admission, before typed processing. This does not
 promise status sidecars for files rejected before dispatch. Existing aliases and
@@ -59,8 +61,8 @@ They cover exact InitApply channel/content, empty alternate channels, scan silen
 filename-owned collisions, repaired/repeated generations and snapshot release.
 Existing phase, replay, document-release, typed-identity/API-version and
 single-worker tests remain required. Envelope tests characterize metadata shape,
-non-string kind, YAML aliases/tags and duplicate-key fallback without changing
-the shared helper's executable code.
+non-string kind, YAML aliases/tags, rejection of duplicate YAML and JSON keys,
+and identity extraction with unrelated complex keys.
 
 Fresh check results are recorded in the implementation record after execution;
 these unit tests do not establish live Kubernetes or end-to-end gateway behavior.

@@ -169,7 +169,7 @@ async fn explicit_null_fails_the_batch_while_empty_documents_are_ignored() {
         0,
         "document 1: equal\n",
     );
-    for invalid in ["null", "~", "{}", "''"] {
+    for invalid in ["null", "~", "{}", "''", "!!null null", "NULL", "|\n"] {
         assert_failure(
             run(
                 &server.uri(),
@@ -179,7 +179,65 @@ async fn explicit_null_fails_the_batch_while_empty_documents_are_ignored() {
             .await,
         );
     }
-    assert_reads(&server, 5).await;
+    assert_reads(&server, 8).await;
+}
+
+#[tokio::test]
+async fn document_boundaries_preserve_utf8_directives_and_stop_at_explicit_null() {
+    let server = MockServer::start().await;
+    let body = json!({"apiVersion":"v1","kind":"Secret","metadata":{"name":"sample","namespace":"default"},
+        "stringData":{"private-key":"café\n---\n...\n"}});
+    Mock::given(method("GET"))
+        .and(path(SECRET_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+    let document = format!("%YAML 1.2\n---\n{SECRET}stringData:\n  private-key: |\n    café\n    ---\n    ...\n...\n");
+    let valid = format!("{document}--- # empty\n...\n{document}");
+    assert_report(
+        run(&server.uri(), &[&valid], &["--token", "diff-token"]).await,
+        0,
+        "document 1: equal\ndocument 2: equal\n",
+    );
+    let invalid = format!("{document}---\nnull\n...\n{document}");
+    let error = assert_failure(run(&server.uri(), &[&invalid], &["--token", "diff-token"]).await);
+    assert!(error.contains("document 2"), "{error}");
+    assert_reads(&server, 3).await;
+}
+
+#[tokio::test]
+async fn integer_overflow_fails_before_source_reads_without_rounding_to_float() {
+    let server = MockServer::start().await;
+    let prefix = "kind: EdgionPlugins\nmetadata: {name: sample}\nspec: ";
+    for number in [
+        "18446744073709551616",
+        "18446744073709551617",
+        "-9223372036854775809",
+        "0x10000000000000000",
+    ] {
+        let input = format!("{prefix}{{private-key: [{number}]}}");
+        assert_failure(run(&server.uri(), &[&input], &["--token", "diff-token"]).await);
+    }
+    assert_reads(&server, 0).await;
+
+    source(
+        &server,
+        "/api/v1/namespaced/EdgionPlugins/default/sample",
+        ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "EdgionPlugins", "metadata": {"name": "sample", "namespace": "default"},
+            "spec": {"18446744073709551616": [u64::MAX, i64::MIN, "18446744073709551617", 1e30]}
+        })),
+    )
+    .await;
+    let input = format!(
+        "{prefix}{{18446744073709551616: [18446744073709551615, -9223372036854775808, '18446744073709551617', 1e30]}}"
+    );
+    assert_report(
+        run(&server.uri(), &[&input], &["--token", "diff-token"]).await,
+        0,
+        "document 1: equal\n",
+    );
+    assert_reads(&server, 1).await;
 }
 
 #[tokio::test]

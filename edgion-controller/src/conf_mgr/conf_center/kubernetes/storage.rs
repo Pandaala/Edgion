@@ -401,10 +401,11 @@ impl KubernetesStorage {
         content: &str,
         api_resource: &ApiResource,
     ) -> Result<DynamicObject, ConfWriterError> {
-        let mut value: serde_json::Value = yaml_serde::from_str(content).map_err(|e| ConfWriterError::ParseError {
-            context: "Failed to parse YAML",
-            source: e.into(),
-        })?;
+        let mut value: serde_json::Value =
+            edgion_resources::yaml::document(content).map_err(|e| ConfWriterError::ParseError {
+                context: "Failed to parse YAML",
+                source: e.into(),
+            })?;
 
         if kind == "BackendTLSPolicy" {
             validate_backend_tls_policy_api_version(value.get("apiVersion").and_then(Value::as_str))
@@ -523,11 +524,7 @@ impl KubernetesStorage {
         ) {
             let resource_kind = edgion_resources::ResourceKind::from_kind_name(kind)
                 .ok_or_else(|| ConfWriterError::ValidationError(format!("Unknown Gateway API kind: {kind}")))?;
-            let raw = yaml_serde::to_value(&value).map_err(|source| ConfWriterError::ParseError {
-                context: "Failed to decode Gateway API source",
-                source: source.into(),
-            })?;
-            crate::conf_mgr::conf_center::common::validate_gateway_api_source(resource_kind, &raw)
+            crate::conf_mgr::conf_center::common::validate_gateway_api_source(resource_kind, &value)
                 .map_err(ConfWriterError::ValidationError)?;
             if matches!(kind, "TCPRoute" | "UDPRoute")
                 && value["spec"]["rules"].as_array().is_some_and(|rules| rules.len() > 1)
@@ -760,7 +757,7 @@ impl CenterApi for KubernetesStorage {
 
         let obj = api.get(name).await.map_err(|e| self.map_kube_error(e))?;
 
-        let content = yaml_serde::to_string(&obj).map_err(|e| ConfWriterError::ParseError {
+        let content = serde_saphyr::to_string(&obj).map_err(|e| ConfWriterError::ParseError {
             context: "Failed to serialize to YAML",
             source: e.into(),
         })?;
@@ -904,12 +901,11 @@ impl CenterApi for KubernetesStorage {
                     .await
                     .map_err(|e| self.map_kube_error(e))?;
                 items.extend(list.items.into_iter().map(|obj| {
-                    let content = yaml_serde::to_string(&obj).unwrap_or_else(|e| {
+                    let content = serde_saphyr::to_string(&obj).unwrap_or_else(|_| {
                         tracing::error!(
                             component = "kubernetes_writer",
                             kind = kind,
                             name = ?obj.metadata.name,
-                            error = %e,
                             "Failed to serialize object to YAML"
                         );
                         String::new()
@@ -947,12 +943,11 @@ impl CenterApi for KubernetesStorage {
             .items
             .into_iter()
             .map(|obj| {
-                let content = yaml_serde::to_string(&obj).unwrap_or_else(|e| {
+                let content = serde_saphyr::to_string(&obj).unwrap_or_else(|_| {
                     tracing::error!(
                         component = "kubernetes_writer",
                         kind = kind,
                         name = ?obj.metadata.name,
-                        error = %e,
                         "Failed to serialize object to YAML"
                     );
                     String::new()
@@ -1007,13 +1002,12 @@ impl CenterApi for KubernetesStorage {
             .items
             .into_iter()
             .map(|obj| {
-                let content = yaml_serde::to_string(&obj).unwrap_or_else(|e| {
+                let content = serde_saphyr::to_string(&obj).unwrap_or_else(|_| {
                     tracing::error!(
                         component = "kubernetes_writer",
                         kind = kind,
                         namespace = namespace,
                         name = ?obj.metadata.name,
-                        error = %e,
                         "Failed to serialize object to YAML"
                     );
                     String::new()

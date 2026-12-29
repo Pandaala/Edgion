@@ -22,7 +22,7 @@ fn document(kind: &str) -> Value {
 
 fn encode(value: &Value, yaml: bool) -> String {
     if yaml {
-        yaml_serde::to_string(value).unwrap()
+        serde_saphyr::to_string(value).unwrap()
     } else {
         value.to_string()
     }
@@ -63,11 +63,33 @@ fn namespace_admission_changes_only_omitted_or_null_namespace() {
                 let admitted =
                     admit_namespace(edgion_resources::ResourceKind::HTTPRoute, encode(&input, yaml), ns).unwrap();
                 input["metadata"]["namespace"] = json!(ns);
-                let actual: Value = parse_resource(&admitted).unwrap();
+                let actual: Value = edgion_resources::yaml::document(&admitted).unwrap();
                 assert_eq!(actual, input);
             }
         }
     }
+}
+
+#[test]
+fn namespace_admission_preserves_distinct_string_keys() {
+    use k8s_openapi::api::core::v1::ConfigMap;
+
+    for namespace in ["", ", namespace: apps"] {
+        let body = format!(
+            "apiVersion: v1\nkind: ConfigMap\nmetadata: {{name: sample{namespace}}}\ndata: {{0x10: hex, 16: decimal}}"
+        );
+        let admitted = admit_namespace(edgion_resources::ResourceKind::ConfigMap, body, "apps").unwrap();
+        let config: ConfigMap = crate::api::common::parse_resource(&admitted).unwrap();
+        let data = config.data.unwrap();
+        assert_eq!(data["0x10"], "hex");
+        assert_eq!(data["16"], "decimal");
+    }
+}
+
+#[test]
+fn namespace_admission_rejects_duplicate_projected_keys() {
+    let body = "kind: ConfigMap\nmetadata: {name: sample}\ndata: {8080: first, '8080': second}";
+    assert!(admit_namespace(edgion_resources::ResourceKind::ConfigMap, body.into(), "apps").is_err());
 }
 
 #[test]
@@ -128,7 +150,8 @@ async fn admitted_create_and_update_persist_url_identity_for_json_and_yaml() {
                     assert_eq!(created["metadata"]["namespace"], ns);
                     assert_eq!(created["metadata"]["uid"], "original-uid");
                     let path = tmp.path().join(ns).join(format!("{kind}_{ns}_sample.yaml"));
-                    let stored: Value = yaml_serde::from_str(&tokio::fs::read_to_string(&path).await.unwrap()).unwrap();
+                    let stored: Value =
+                        edgion_resources::yaml::from_str(&tokio::fs::read_to_string(&path).await.unwrap()).unwrap();
                     assert_eq!(stored["metadata"], created["metadata"]);
                     assert!(!tmp.path().join("cluster").join(format!("{kind}__sample.yaml")).exists());
 
@@ -165,7 +188,8 @@ async fn admitted_create_and_update_persist_url_identity_for_json_and_yaml() {
                         updated["metadata"]["resourceVersion"],
                         created["metadata"]["resourceVersion"]
                     );
-                    let stored: Value = yaml_serde::from_str(&tokio::fs::read_to_string(&path).await.unwrap()).unwrap();
+                    let stored: Value =
+                        edgion_resources::yaml::from_str(&tokio::fs::read_to_string(&path).await.unwrap()).unwrap();
                     assert_eq!(stored["metadata"], updated["metadata"]);
                 }
             }

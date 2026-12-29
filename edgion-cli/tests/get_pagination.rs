@@ -66,7 +66,7 @@ async fn aggregate_keeps_nested_items_in_order_across_an_empty_filtered_page() {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let items: Value = match format {
             "json" => serde_json::from_slice(&output.stdout).unwrap(),
-            _ => yaml_serde::from_slice(&output.stdout).unwrap(),
+            _ => edgion_resources::yaml::from_slice(&output.stdout).unwrap(),
         };
         assert_eq!(items, json!([route("zulu"), route("alpha"), route("bravo")]));
     }

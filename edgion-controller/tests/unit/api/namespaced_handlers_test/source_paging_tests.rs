@@ -111,7 +111,7 @@ async fn secret_views_preserve_versions_without_exposing_or_overwriting_values()
             );
         }
         assert_eq!(read().await.unwrap(), before);
-        let raw: Value = yaml_serde::from_str(&before).unwrap();
+        let raw: Value = edgion_resources::yaml::from_str(&before).unwrap();
         assert_eq!(raw["data"]["token"], "YWJj");
     }
 }
@@ -217,7 +217,7 @@ async fn wasm_artifact_source_readers_and_edit_preserve_only_the_reference() {
         .get_source_one(kind, Some("apps"), "artifact")
         .await
         .unwrap();
-    let stored: Value = yaml_serde::from_str(&stored).unwrap();
+    let stored: Value = edgion_resources::yaml::from_str(&stored).unwrap();
     assert_eq!(stored["spec"]["data"]["config"]["sha256"], "b".repeat(64));
     assert_eq!(stored["spec"]["data"]["config"]["source"]["urlSecretRef"], reference);
     assert!(!stored.to_string().contains("resolvedUrl"));

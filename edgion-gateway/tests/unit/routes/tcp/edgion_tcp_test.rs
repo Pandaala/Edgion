@@ -302,7 +302,7 @@ async fn route_ordinal_reaches_connection_limit() {
     use edgion_resources::resources::plugin_policy::PluginPolicyConfig;
 
     let source = Arc::new(
-        yaml_serde::from_str(
+        edgion_resources::yaml::from_str(
             "apiVersion: edgion.io/v1\nkind: EdgionStreamPlugins\nmetadata: {name: tcp-conn-limit, namespace: default}\nspec:\n  plugins:\n    - type: ConnectionLimit\n      config:\n        maxConnections: 2\n",
         )
         .unwrap(),

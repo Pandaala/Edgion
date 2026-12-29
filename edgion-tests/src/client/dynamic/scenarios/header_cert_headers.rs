@@ -332,7 +332,7 @@ async fn apply(ctx: &ScenarioCtx, resource: &Value) -> Result<()> {
     crate::dynamic::apply::apply_yaml_documents(
         &client,
         Path::new("header-cert-headers-runtime.yaml"),
-        &yaml_serde::to_string(resource)?,
+        &serde_saphyr::to_string(resource)?,
     )
     .await
 }

@@ -467,12 +467,12 @@ mod tests {
         assert!(!invalid_listener_conditions(&json!({}), "selected"));
     }
 
-    fn fixture(tree: &str, name: &str) -> yaml_serde::Value {
+    fn fixture(tree: &str, name: &str) -> serde_json::Value {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join(tree)
             .join("conf/EdgionTls/mtls_failclose")
             .join(name);
-        yaml_serde::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        edgion_resources::yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
     #[test]
@@ -507,7 +507,7 @@ mod tests {
             }
             let gateway = fixture(tree, "Gateway.yaml");
             let listener = gateway["spec"]["listeners"]
-                .as_sequence()
+                .as_array()
                 .unwrap()
                 .iter()
                 .find(|listener| listener["name"].as_str() == Some(LISTENER))

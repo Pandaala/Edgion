@@ -120,7 +120,7 @@ async fn gateway_get_preserves_distinct_references_in_structured_formats() {
         let page: Value = if format == "json" {
             serde_json::from_str(&text).unwrap()
         } else {
-            yaml_serde::from_str(&text).unwrap()
+            edgion_resources::yaml::from_str(&text).unwrap()
         };
         assert_eq!(page["items"][0]["listener"], "https");
         assert_eq!(page["items"][1]["listener"], "admin");

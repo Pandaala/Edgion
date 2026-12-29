@@ -257,7 +257,7 @@ fn alias_document(index: usize) -> Value {
 async fn apply_alias_documents(ctx: &ScenarioCtx, documents: Vec<Value>) -> Result<()> {
     let yaml = documents
         .iter()
-        .map(yaml_serde::to_string)
+        .map(serde_saphyr::to_string)
         .collect::<std::result::Result<Vec<_>, _>>()?
         .join("\n---\n");
     let client = crate::dynamic::apply::build_client(&ctx.controller_url)?;

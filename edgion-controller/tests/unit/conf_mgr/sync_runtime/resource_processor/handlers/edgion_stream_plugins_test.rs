@@ -22,7 +22,7 @@ spec:
           - name: blocklist
             namespace: team-b
 "#;
-    let esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
+    let esp: EdgionStreamPlugins = edgion_resources::yaml::from_str(yaml).unwrap();
     let ctx = make_ctx_with_runtime(Arc::new(ControllerRuntime::default()));
 
     let handler = EdgionStreamPluginsHandler::new();
@@ -54,7 +54,7 @@ spec:
           - name: blocklist
             namespace: team-b
 "#;
-    let esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
+    let esp: EdgionStreamPlugins = edgion_resources::yaml::from_str(yaml).unwrap();
     let ctx = make_ctx_with_runtime(Arc::new(ControllerRuntime::default()));
 
     let handler = EdgionStreamPluginsHandler::new();
@@ -106,8 +106,8 @@ spec:
         message: blocked
         status: 403
 "#;
-    let raw: serde_json::Value = yaml_serde::from_str(yaml).unwrap();
-    let mut esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
+    let raw: serde_json::Value = edgion_resources::yaml::from_str(yaml).unwrap();
+    let mut esp: EdgionStreamPlugins = edgion_resources::yaml::from_str(yaml).unwrap();
     esp.spec.unknown_fields = edgion_resources::schema_check::unknown_key_paths(
         &raw["spec"],
         edgion_resources::resources::edgion_stream_plugins::edgion_stream_plugins_spec_schema(),
@@ -130,7 +130,7 @@ spec:
           - name: default
         defaultAction: deny
 "#;
-    yaml_serde::from_str(yaml).unwrap()
+    edgion_resources::yaml::from_str(yaml).unwrap()
 }
 
 #[test]
@@ -159,7 +159,7 @@ spec:
       config:
         defaultAction: deny
 "#;
-    yaml_serde::from_str(yaml).unwrap()
+    edgion_resources::yaml::from_str(yaml).unwrap()
 }
 
 #[test]
@@ -193,7 +193,7 @@ spec:
       config:
         defaultAction: deny
 "#;
-    let mut esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
+    let mut esp: EdgionStreamPlugins = edgion_resources::yaml::from_str(yaml).unwrap();
     let handler = EdgionStreamPluginsHandler::new();
     let errors = handler.preparse(&mut esp, &make_ctx());
     assert_eq!(
@@ -227,7 +227,7 @@ spec:
       config:
         defaultAction: deny
 "#;
-    let mut esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
+    let mut esp: EdgionStreamPlugins = edgion_resources::yaml::from_str(yaml).unwrap();
     let handler = EdgionStreamPluginsHandler::new();
     let errors = handler.preparse(&mut esp, &make_ctx());
     assert!(errors.is_empty(), "disabled plugins must be skipped; got: {errors:?}");
@@ -266,7 +266,7 @@ spec:
       config:
         redisRef: "default/redis"
 "#;
-    let mut esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
+    let mut esp: EdgionStreamPlugins = edgion_resources::yaml::from_str(yaml).unwrap();
     let handler = EdgionStreamPluginsHandler::new();
     let errors = handler.preparse(&mut esp, &make_ctx());
     assert_eq!(errors.len(), 1, "expected one validation error; got: {errors:?}");
@@ -277,7 +277,7 @@ spec:
 
 #[test]
 fn preparse_requires_redis_only_for_active_distributed_source_limits() {
-    let mut esp: EdgionStreamPlugins = yaml_serde::from_str(
+    let mut esp: EdgionStreamPlugins = edgion_resources::yaml::from_str(
         r#"
 apiVersion: edgion.io/v1
 kind: EdgionStreamPlugins
@@ -332,7 +332,7 @@ spec:
       config:
         maxConnections: 0
 "#;
-    let mut esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
+    let mut esp: EdgionStreamPlugins = edgion_resources::yaml::from_str(yaml).unwrap();
     let handler = EdgionStreamPluginsHandler::new();
     let errors = handler.preparse(&mut esp, &make_ctx());
     assert_eq!(
@@ -387,7 +387,7 @@ spec:
 
 #[test]
 fn connection_limit_requires_a_valid_enabled_dimension_and_recovers() {
-    let mut esp: EdgionStreamPlugins = yaml_serde::from_str(
+    let mut esp: EdgionStreamPlugins = edgion_resources::yaml::from_str(
         r#"
 apiVersion: edgion.io/v1
 kind: EdgionStreamPlugins
@@ -611,7 +611,7 @@ spec:
             cidrs: ["not-a-cidr"]
         defaultAction: allow
 "#;
-    let esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
+    let esp: EdgionStreamPlugins = edgion_resources::yaml::from_str(yaml).unwrap();
     let mut esp = esp;
     let errs = EdgionStreamPluginsHandler::new().preparse(&mut esp, &make_ctx());
     assert_eq!(
@@ -643,7 +643,7 @@ spec:
               - name: bad
                 cidrs: ["256.0.0.1/32"]
 "#;
-    let esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
+    let esp: EdgionStreamPlugins = edgion_resources::yaml::from_str(yaml).unwrap();
     let mut esp = esp;
     let errs = EdgionStreamPluginsHandler::new().preparse(&mut esp, &make_ctx());
     assert_eq!(
@@ -670,7 +670,7 @@ spec:
           - name: bad
             cidrs: ["not-a-cidr"]
 "#;
-    let esp: EdgionStreamPlugins = yaml_serde::from_str(yaml).unwrap();
+    let esp: EdgionStreamPlugins = edgion_resources::yaml::from_str(yaml).unwrap();
     let mut esp = esp;
     let errs = EdgionStreamPluginsHandler::new().preparse(&mut esp, &make_ctx());
     assert_eq!(

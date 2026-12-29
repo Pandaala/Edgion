@@ -84,7 +84,7 @@ impl CertificateCommand {
         );
         let output = match self.options().output {
             Format::Json => serde_json::to_string_pretty(&page)?,
-            Format::Yaml => yaml_serde::to_string(&page)?,
+            Format::Yaml => serde_saphyr::to_string(&page)?,
             Format::Table => table(&page),
         };
         let mut stdout = io::stdout().lock();

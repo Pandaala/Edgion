@@ -5,7 +5,7 @@ use tracing_subscriber::fmt::MakeWriter;
 
 #[tokio::test(start_paused = true)]
 async fn invalid_controller_tls_name_fails_before_auto_ca_waits_for_certs() {
-    let mut config: EdgionGatewayConfig = yaml_serde::from_str(
+    let mut config: EdgionGatewayConfig = edgion_resources::yaml::from_str(
         "conf_sync_security:\n  auto_ca: true\n  certs:\n    - {cert: cert.pem, key: key.pem, ca: ca.pem}",
     )
     .unwrap();

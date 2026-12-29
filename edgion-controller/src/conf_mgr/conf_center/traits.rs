@@ -90,7 +90,7 @@ pub(super) fn project_conf_entry_to_key(kind: &str, entry: &ConfEntry) -> Option
         metadata: Option<ResourceKeyMeta>,
     }
 
-    let partial: Partial = yaml_serde::from_str(&entry.content)
+    let partial: Partial = edgion_resources::yaml::resource(&entry.content)
         .or_else(|_| serde_json::from_str(&entry.content))
         .ok()?;
 
@@ -218,7 +218,7 @@ pub enum ConfWriterError {
     },
 
     /// Parse / serialization error. `context` must be a `'static` string
-    /// literal; the underlying error (yaml_serde, serde_json, …) is boxed.
+    /// literal; the underlying error (serde_saphyr, serde_json, …) is boxed.
     #[error("Parse error: {context}")]
     ParseError {
         context: &'static str,

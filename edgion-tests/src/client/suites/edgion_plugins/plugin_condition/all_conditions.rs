@@ -1231,18 +1231,18 @@ mod tests {
 
     #[test]
     fn fixture_aliases_and_exclusion_polarity_match_in_both_trees() {
-        let local: yaml_serde::Value = yaml_serde::from_str(include_str!(concat!(
+        let local: serde_json::Value = edgion_resources::yaml::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/integration/conf/EdgionPlugins/PluginCondition/EdgionPlugins_default_condition-all-types.yaml"
         )))
         .unwrap();
-        let kubernetes: yaml_serde::Value = yaml_serde::from_str(include_str!(concat!(
+        let kubernetes: serde_json::Value = edgion_resources::yaml::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/k8s/conf/EdgionPlugins/PluginCondition/EdgionPlugins_default_condition-all-types.yaml"
         )))
         .unwrap();
         assert_eq!(local, kubernetes);
-        let entries = local["spec"]["requestPlugins"].as_sequence().unwrap();
+        let entries = local["spec"]["requestPlugins"].as_array().unwrap();
         let aliases: Vec<_> = entries.iter().map(|entry| entry["alias"].as_str().unwrap()).collect();
         assert_eq!(
             aliases,

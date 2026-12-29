@@ -1078,7 +1078,7 @@ async fn waf_prefix_rejects_a_declared_body_above_the_physical_cap_before_readin
 }
 
 pub(crate) fn compile_plan(yaml: &str, type_prefix: &'static str) -> Arc<CompiledDyePlan> {
-    let suite: DyeSuite = yaml_serde::from_str(yaml).unwrap();
+    let suite: DyeSuite = edgion_resources::yaml::from_str(yaml).unwrap();
     CompiledDyePlan::compile(&suite, type_prefix).unwrap()
 }
 

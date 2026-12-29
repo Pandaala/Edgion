@@ -58,7 +58,7 @@ fn parent() -> Value {
 }
 
 async fn apply(ctx: &TestContext, resource: Value) -> Result<()> {
-    ctx.apply_yaml(&yaml_serde::to_string(&resource)?)
+    ctx.apply_yaml(&serde_saphyr::to_string(&resource)?)
         .await
         .map_err(anyhow::Error::msg)
 }

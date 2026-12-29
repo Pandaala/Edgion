@@ -50,7 +50,7 @@ async fn apply(ctx: &TestContext, kind: &str, namespace: &str, spec: Value) -> R
         "gateway.networking.k8s.io/v1"
     };
     let value = json!({"apiVersion":api, "kind":kind, "metadata":{"name":NAME,"namespace":namespace}, "spec":spec});
-    ctx.apply_yaml(&yaml_serde::to_string(&value)?)
+    ctx.apply_yaml(&serde_saphyr::to_string(&value)?)
         .await
         .map_err(anyhow::Error::msg)
 }

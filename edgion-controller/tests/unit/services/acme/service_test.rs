@@ -68,7 +68,7 @@ fn test_leaf_pem(hours_until_expiry: i64) -> String {
 }
 
 fn test_acme() -> EdgionAcme {
-    yaml_serde::from_str(
+    edgion_resources::yaml::from_str(
         r#"
 apiVersion: edgion.io/v1
 kind: EdgionAcme

@@ -111,27 +111,27 @@ pub struct EdgionControllerConfig {
     pub test_mode: bool,
 
     #[command(flatten)]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "edgion_resources::yaml::settings")]
     pub server: ServerConfig,
 
     #[command(flatten)]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "edgion_resources::yaml::settings")]
     pub logging: LoggingConfig,
 
     #[command(flatten)]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "edgion_resources::yaml::settings")]
     pub debug: DebugConfig,
 
     #[command(flatten)]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "edgion_resources::yaml::settings")]
     pub validation: ValidationConfig,
 
     #[arg(skip)]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "edgion_resources::yaml::settings")]
     pub metrics: MetricsConfig,
 
     #[command(flatten)]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "edgion_resources::yaml::settings")]
     pub conf_sync: ConfSyncConfig,
 
     /// Configuration center config (FileSystem or Kubernetes)
@@ -467,11 +467,13 @@ impl EdgionControllerConfig {
             let content =
                 std::fs::read_to_string(config_path).context(format!("Failed to read config file: {}", config_path))?;
 
-            {
-                let de = yaml_serde::Deserializer::from_str(&content);
-                yaml_serde::with::singleton_map_recursive::deserialize(de)
-                    .context(format!("Failed to parse config file: {}", config_path))?
-            }
+            edgion_resources::yaml::from_str(&content).map_err(|error| {
+                anyhow::anyhow!(
+                    "Failed to parse config file: {}: {}",
+                    config_path,
+                    edgion_resources::yaml::diagnostic(&error)
+                )
+            })?
         } else {
             EdgionControllerConfig::default()
         };

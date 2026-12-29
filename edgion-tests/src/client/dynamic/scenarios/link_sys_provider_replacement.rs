@@ -495,18 +495,18 @@ return next()"#)
 
 async fn exercise_grant(ctx: &ScenarioCtx) -> Result<()> {
     let mut route: Value =
-        yaml_serde::from_str(&tokio::fs::read_to_string(ctx.resolve("initial/03_HTTPRoute.yaml")).await?)?;
+        edgion_resources::yaml::from_str(&tokio::fs::read_to_string(ctx.resolve("initial/03_HTTPRoute.yaml")).await?)?;
     route["metadata"]["namespace"] = json!(CONSUMER_NS);
     route["spec"]["parentRefs"][0]["namespace"] = json!(NS);
     route["spec"]["rules"][0]["backendRefs"][0]["namespace"] = json!(NS);
     route["spec"]["hostnames"] = json!([CONSUMER_HOST]);
     for value in [grant_probe(), route] {
         ctx.test_ctx
-            .apply_yaml(&yaml_serde::to_string(&value)?)
+            .apply_yaml(&serde_saphyr::to_string(&value)?)
             .await
             .map_err(anyhow::Error::msg)?;
     }
-    let grant = yaml_serde::to_string(&json!({
+    let grant = serde_saphyr::to_string(&json!({
         "apiVersion":"gateway.networking.k8s.io/v1","kind":"ReferenceGrant",
         "metadata":{"name":NAME,"namespace":NS},
         "spec":{"from":[{"group":"edgion.io","kind":"EdgionPlugins","namespace":CONSUMER_NS}],
@@ -619,28 +619,30 @@ mod tests {
             (fixture!("updates/redis.yaml"), "redis"),
             (fixture!("updates/webhook-v2.yaml"), "webhook"),
         ] {
-            let resource: LinkSys = yaml_serde::from_str(source).expect("tracked LinkSys fixture must deserialize");
+            let resource: LinkSys =
+                edgion_resources::yaml::from_str(source).expect("tracked LinkSys fixture must deserialize");
             let errors = resource.validate_config();
             assert!(errors.is_empty(), "invalid LinkSys fixture: {errors:?}");
-            let value: Value = yaml_serde::from_str(source).unwrap();
+            let value: Value = edgion_resources::yaml::from_str(source).unwrap();
             assert_eq!(value["metadata"]["name"], NAME);
             assert_eq!(value["metadata"]["namespace"], NS);
             assert_eq!(value["spec"]["type"], provider);
         }
-        let plugins: EdgionPlugins = yaml_serde::from_str(fixture!("initial/02_EdgionPlugins.yaml")).unwrap();
+        let plugins: EdgionPlugins =
+            edgion_resources::yaml::from_str(fixture!("initial/02_EdgionPlugins.yaml")).unwrap();
         let errors = plugins.validate_plugins();
         assert!(errors.is_empty(), "invalid replacement consumer: {errors:?}");
-        let plugin: Value = yaml_serde::from_str(fixture!("initial/02_EdgionPlugins.yaml")).unwrap();
+        let plugin: Value = edgion_resources::yaml::from_str(fixture!("initial/02_EdgionPlugins.yaml")).unwrap();
         assert_eq!(
             plugin["spec"]["requestPlugins"][0]["config"]["vars"][0]["webhookRef"],
             KEY
         );
-        let route: HTTPRoute = yaml_serde::from_str(fixture!("initial/03_HTTPRoute.yaml")).unwrap();
+        let route: HTTPRoute = edgion_resources::yaml::from_str(fixture!("initial/03_HTTPRoute.yaml")).unwrap();
         assert_eq!(route.metadata.name.as_deref(), Some(NAME));
-        let secret: Value = yaml_serde::from_str(fixture!("initial/00_Secret.yaml")).unwrap();
+        let secret: Value = edgion_resources::yaml::from_str(fixture!("initial/00_Secret.yaml")).unwrap();
         assert_eq!(secret["metadata"]["name"], AUTH);
         assert_eq!(secret["stringData"]["password"], "edgion-test-pwd");
-        let redis: Value = yaml_serde::from_str(fixture!("updates/redis.yaml")).unwrap();
+        let redis: Value = edgion_resources::yaml::from_str(fixture!("updates/redis.yaml")).unwrap();
         assert_eq!(redis["spec"]["config"]["endpoints"][0], "redis://127.0.0.1:16379");
         assert_eq!(redis["spec"]["config"]["auth"]["secretRef"]["name"], AUTH);
     }

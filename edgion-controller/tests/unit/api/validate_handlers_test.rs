@@ -16,7 +16,7 @@ async fn secret_dry_run_and_writes_reject_the_same_diagnostic_views() {
             let mut doc = json!({"apiVersion":"v1","kind":"Secret","metadata":{"name":"sample","namespace":"default"}});
             doc.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             let body = Bytes::from(if yaml {
-                yaml_serde::to_string(&doc).unwrap()
+                serde_saphyr::to_string(&doc).unwrap()
             } else {
                 doc.to_string()
             });
@@ -535,4 +535,17 @@ async fn wasm_artifact_preflight_checks_the_descriptor_before_write() {
         assert_eq!(verdict.validation_errors.is_empty(), expected);
         assert_eq!(verdict.ok, expected);
     }
+}
+
+#[tokio::test]
+async fn validation_rejects_an_unprojectable_document_before_reporting_coverage() {
+    let (state, _tmp) = make_state().await;
+    let input = "apiVersion: edgion.io/v1\nkind: EdgionPlugins\nmetadata: {name: sample}\nspec: {typo: 1}\nfuture:\n  ? [a, b]\n  : value\n";
+    let result = validate_kind(
+        State(state),
+        Path("EdgionPlugins".into()),
+        Bytes::from_static(input.as_bytes()),
+    )
+    .await;
+    assert_eq!(result.err(), Some(StatusCode::BAD_REQUEST));
 }

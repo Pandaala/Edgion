@@ -21,14 +21,14 @@ fn header_filter() -> HTTPHeaderFilter {
 
 fn ai_guard_entry() -> RequestFilterEntry {
     let config: crate::resources::edgion_plugins::AiGuardConfig =
-        yaml_serde::from_str("rules:\n  - name: r\n    match: { type: regex, pattern: \"x\" }\n    action: reject\n")
+        crate::yaml::from_str("rules:\n  - name: r\n    match: { type: regex, pattern: \"x\" }\n    action: reject\n")
             .expect("configuration parses");
     RequestFilterEntry::new(EdgionPlugin::AiGuard(config))
 }
 
 fn ai_proxy_entry() -> RequestFilterEntry {
     let config: crate::resources::edgion_plugins::AiProxyConfig =
-        yaml_serde::from_str("api: openaiChat").expect("configuration parses");
+        crate::yaml::from_str("api: openaiChat").expect("configuration parses");
     RequestFilterEntry::new(EdgionPlugin::AiProxy(config))
 }
 
@@ -710,8 +710,8 @@ fn unsupported_types_decode_without_poisoning_a_resource_list_and_remain_invalid
             assert!(!serialized.contains("must-not-survive"));
             let roundtrip: EdgionPlugins = serde_json::from_str(&serialized).unwrap();
             assert_eq!(roundtrip.validate_plugins(), list[0].validate_plugins());
-            let yaml = yaml_serde::to_string(&list[0]).unwrap();
-            let from_yaml: EdgionPlugins = yaml_serde::from_str(&yaml).unwrap();
+            let yaml = serde_saphyr::to_string(&list[0]).unwrap();
+            let from_yaml: EdgionPlugins = crate::yaml::from_str(&yaml).unwrap();
             assert_eq!(from_yaml.validate_plugins(), list[0].validate_plugins());
         }
     }
@@ -811,7 +811,7 @@ fn malformed_http_plugin_configs_remain_indexed_invalid_across_sync() {
 fn native_responses_rejects_enabled_guard_capabilities_in_both_orders() {
     let responses = || {
         RequestFilterEntry::new(EdgionPlugin::AiProxy(
-            yaml_serde::from_str("api: openaiResponses").unwrap(),
+            crate::yaml::from_str("api: openaiResponses").unwrap(),
         ))
     };
     for entries in [vec![ai_guard_entry(), responses()], vec![responses(), ai_guard_entry()]] {
@@ -833,7 +833,7 @@ fn native_responses_rejects_enabled_guard_capabilities_in_both_orders() {
 fn native_messages_rejects_enabled_guard_capabilities_in_both_orders() {
     let responses = || {
         RequestFilterEntry::new(EdgionPlugin::AiProxy(
-            yaml_serde::from_str("api: anthropicMessages").unwrap(),
+            crate::yaml::from_str("api: anthropicMessages").unwrap(),
         ))
     };
     for entries in [vec![ai_guard_entry(), responses()], vec![responses(), ai_guard_entry()]] {

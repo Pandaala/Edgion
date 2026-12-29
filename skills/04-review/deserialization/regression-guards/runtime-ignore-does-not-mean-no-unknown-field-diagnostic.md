@@ -35,22 +35,25 @@ told that apply is rejected when the mechanism is intentionally warn-not-block.
 
 ## Call-local YAML preparation
 
-ARCH-091 gives `conf_center/common.rs::parse_resource_content_inner` one raw YAML
-view per invocation. Source-GVK checks and source selection borrow that view;
-selected alpha conversion consumes it after the existing schema check. Advisory
-unknown-field projection borrows the same raw view after typed decoding, so
-unknown keys are not lost through a typed round-trip. Other branches drop the
-view before original-text typed decoding. No view survives the call or enters a
+ARCH-091 shares a call-local raw view in
+`conf_center/common.rs::parse_resource_content_inner`. The shared
+`yaml::document` projects YAML or JSON into a JSON value and checks string
+keys recursively. Source-GVK checks borrow the view. Alpha conversion consumes
+it after the schema check. Advisory diagnostics consume it after typed decoding
+to retain unknown fields. Other paths drop it before typed decoding.
+
+Normal and beta decoding use the original text. If the typed parser
+conflates distinct string keys such as `0x10` and `16`, `yaml::resource` retries
+only after another temporary document passes the recursive string-key check.
+That retry does not replace the initial document check. No view enters a
 resource, cache or transport object.
 
-The standalone API-version validator still parses and validates its own input.
-Normal and beta source decoding still use original text; malformed YAML and raw
-source identity errors retain precedence over typed failures. The diagnostic
-helper's JSON conversion remains non-fatal and leaves existing findings unchanged
-on failure. Shared parser tests preserve adapter/metadata/status behavior, clean
-and typo paths, malformed/duplicate/tagged-text controls and error locations.
-The direct non-string-key conversion test is defensive seam coverage, not a claim
-that the same malformed key is accepted by the typed ingress path.
+Syntax and duplicate errors remain fatal. For the four advisory kinds, an
+unexpected structure or type during projection (for example a complex key in
+an ignored extension) permits typed decoding. Successful typed decoding then
+skips the unavailable diagnostic view with a location-only warning. The
+standalone API-version validator still parses its own input. The offline
+ConfigMap, complex-key and unknown-field seam tests exercise these boundaries.
 
 ## Review checklist
 

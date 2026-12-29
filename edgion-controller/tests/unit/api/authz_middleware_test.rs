@@ -299,7 +299,7 @@ async fn check_certificate_routes() {
     });
     std::fs::write(
         tmp.path().join("Secret_default_site.yaml"),
-        yaml_serde::to_string(&doc).unwrap(),
+        serde_saphyr::to_string(&doc).unwrap(),
     )
     .unwrap();
     let shutdown = crate::conf_mgr::ShutdownHandle::new();

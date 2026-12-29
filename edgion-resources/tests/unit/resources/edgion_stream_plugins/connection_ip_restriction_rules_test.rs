@@ -133,7 +133,7 @@ fn removed_http_fields_are_ignored_and_not_transported() {
         let raw = json!({"allowRefs":[{"name":"office"}],"message":value,"status":value,"legacyHttpFields":value});
         for c in [
             config(raw.clone()),
-            yaml_serde::from_str::<ConnectionIpRestrictionRules>(&yaml_serde::to_string(&raw).unwrap()).unwrap(),
+            crate::yaml::from_str::<ConnectionIpRestrictionRules>(&serde_saphyr::to_string(&raw).unwrap()).unwrap(),
         ] {
             assert!(c.validation_error().is_none());
             assert!(matches!(c.default_action, DefaultAction::Allow));
@@ -154,7 +154,7 @@ fn inline_acl_invalidity_is_monotone_through_flattened_wire() {
         raw[field] = json!(null);
         for c in [
             config(raw.clone()),
-            yaml_serde::from_str::<ConnectionIpRestrictionRules>(&yaml_serde::to_string(&raw).unwrap()).unwrap(),
+            crate::yaml::from_str::<ConnectionIpRestrictionRules>(&serde_saphyr::to_string(&raw).unwrap()).unwrap(),
         ] {
             assert!(c.refs.invalid_input);
             assert!(matches!(c.default_action, DefaultAction::Deny));

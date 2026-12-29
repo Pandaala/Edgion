@@ -1080,7 +1080,7 @@ fn first_request_access_policy_condition(
 
 fn request_access_url_policy(config_refs_yaml: &str) -> EdgionPlugins {
     let config: edgion_resources::resources::edgion_plugins::plugin_configs::RequestAccessPolicyConfig =
-        yaml_serde::from_str(&format!(
+        edgion_resources::yaml::from_str(&format!(
             r#"
 defaultProfile: lockdown
 profiles:
@@ -7687,7 +7687,7 @@ async fn waf_static_selection_reuses_optional_trials_and_refreshes_policy_only_u
         profiles: std::collections::BTreeMap::from([(
             "default".into(),
             WafProfile {
-                rule_selection: yaml_serde::from_str(expression).unwrap(),
+                rule_selection: edgion_resources::yaml::from_str(expression).unwrap(),
                 bundle_refs: vec![
                     WafBundleRef {
                         target: EdgionConfigDataRef {
@@ -7850,9 +7850,9 @@ async fn waf_optional_crs_core_rejection_publishes_required_tuning_with_partial_
     let directory =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/waf/crs-4.25.1-supported-v1/generated");
     let load = |name: &str| std::fs::read(directory.join(name)).unwrap();
-    let plugin: EdgionPlugins = yaml_serde::from_slice(&load("EdgionPlugins_crs-supported.yaml")).unwrap();
+    let plugin: EdgionPlugins = edgion_resources::yaml::from_slice(&load("EdgionPlugins_crs-supported.yaml")).unwrap();
     let load_data = |name: &str| -> EdgionConfigData {
-        yaml_serde::from_slice(&load(&format!("EdgionConfigData_crs-supported-{name}.yaml"))).unwrap()
+        edgion_resources::yaml::from_slice(&load(&format!("EdgionConfigData_crs-supported-{name}.yaml"))).unwrap()
     };
     let mut policy = load_data("policy");
     let ConfigEntry::WafPolicy(data) = &mut policy.spec.data else {
@@ -7862,7 +7862,7 @@ async fn waf_optional_crs_core_rejection_publishes_required_tuning_with_partial_
     let standard = data.profiles.get_mut("standard").unwrap();
     assert_eq!(standard.bundle_refs[1].target.name, "crs-supported-core");
     standard.bundle_refs[1].optional = true;
-    standard.rule_selection = yaml_serde::from_str("include: {tag: attack-sqli}").unwrap();
+    standard.rule_selection = edgion_resources::yaml::from_str("include: {tag: attack-sqli}").unwrap();
 
     let (ctx, runtime) = make_ctx_with_secrets(HashMap::new());
     let resources = [policy, load_data("standard"), load_data("core")];

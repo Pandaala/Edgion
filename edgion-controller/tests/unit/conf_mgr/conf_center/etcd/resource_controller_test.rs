@@ -643,7 +643,7 @@ fn retired_secret_worker_cannot_restore_rotated_or_removed_ca_after_leadership_c
                 secret.metadata.namespace = Some("default".into());
                 secret.metadata.name = Some("credential".into());
                 secret.string_data = Some(value.into_iter().map(|value| ("ca.crt".into(), value.into())).collect());
-                super::EtcdDocument::Text(yaml_serde::to_string(&secret).unwrap())
+                super::EtcdDocument::Text(serde_saphyr::to_string(&secret).unwrap())
             };
             let lifecycle = base.run_lifecycle_gated(
                 shutdown.clone(), "secret-generation-test", Some(LeaderHandle::from_state(leader.clone())),

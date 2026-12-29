@@ -351,7 +351,7 @@ async fn named_source_preserves_adjacent_decimals_from_kubernetes_json() {
             .get_source_one("EdgionPlugins", Some("apps"), "one")
             .await
             .unwrap();
-        let document: Value = yaml_serde::from_str(&content).unwrap();
+        let document: Value = edgion_resources::yaml::from_str(&content).unwrap();
         assert_eq!(
             document["spec"]["minimum"].as_f64().unwrap().to_bits(),
             decimal.parse::<f64>().unwrap().to_bits()

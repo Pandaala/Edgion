@@ -58,7 +58,7 @@ impl KubernetesStorage {
             if content.len() > MAX_SOURCE_BYTES {
                 return Err(query::budget_error());
             }
-            let requested: Value = yaml_serde::from_str(&content).map_err(|_| query::source_error())?;
+            let requested: Value = edgion_resources::yaml::document(&content).map_err(|_| query::source_error())?;
             let merged = merge_operator_update_values(current, requested).map_err(|_| query::source_error())?;
             let payload = serde_json::to_vec(&merged).map_err(|_| query::source_error())?;
             if payload.len() > MAX_SOURCE_BYTES {
@@ -301,7 +301,7 @@ impl KubernetesStorage {
             .into_iter()
             .map(|value| {
                 let meta = query::metadata(&value)?;
-                let content = yaml_serde::to_string(&value).map_err(|_| query::source_error())?;
+                let content = serde_saphyr::to_string(&value).map_err(|_| query::source_error())?;
                 bytes = bytes.checked_add(content.len()).ok_or_else(query::budget_error)?;
                 if bytes > MAX_SOURCE_BYTES {
                     return Err(query::budget_error());

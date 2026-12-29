@@ -552,8 +552,8 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         for tree in ["integration", "k8s"] {
             let base = root.join(tree).join("conf/EdgionTls/mTLS");
-            let read = |name: &str| -> yaml_serde::Value {
-                yaml_serde::from_str(&std::fs::read_to_string(base.join(name)).unwrap()).unwrap()
+            let read = |name: &str| -> serde_json::Value {
+                edgion_resources::yaml::from_str(&std::fs::read_to_string(base.join(name)).unwrap()).unwrap()
             };
             let mutual = read("EdgionTls_edge_mtls-test-mutual.yaml");
             let san = read(if tree == "k8s" {
@@ -573,7 +573,7 @@ mod tests {
             assert!(mutual["spec"]["clientAuth"].get("allowedSans").is_none());
             assert!(mutual["spec"]["clientAuth"].get("allowedCns").is_none());
             assert_eq!(san["spec"]["hosts"][0].as_str(), Some("mtls-san.example.com"));
-            let allowed = san["spec"]["clientAuth"]["allowedSans"].as_sequence().unwrap();
+            let allowed = san["spec"]["clientAuth"]["allowedSans"].as_array().unwrap();
             assert_eq!(allowed.len(), 1);
             assert_eq!(allowed[0]["type"].as_str(), Some("DNS"));
             assert_eq!(allowed[0]["value"].as_str(), Some("client1.example.com"));

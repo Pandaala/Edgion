@@ -1,11 +1,9 @@
-mod manifest;
-
 use super::super::client::EdgionClient;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use edgion_resources::{resource::is_kind_cluster_scoped, ResourceKind};
 use reqwest::StatusCode;
-use serde::Deserialize;
 use serde_json::Value;
+use serde_saphyr::granit_parser::{Event, Parser, ScalarStyle};
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -23,6 +21,43 @@ impl fmt::Display for Differences {
 }
 impl std::error::Error for Differences {}
 
+// The multi-document Serde API skips explicit nulls as well as empty documents.
+// Use parser byte spans to retain each authored document, including directives
+// and block scalars, and decode it only when the preceding comparison is done.
+fn manifests(input: &str) -> impl Iterator<Item = Result<Value, ()>> + '_ {
+    let mut start = 0;
+    let mut populated = false;
+    let options = serde_saphyr::granit_parser::options! { emit_comments: false };
+    Parser::new_from_str_with_options(input, options).filter_map(move |event| {
+        let Ok((event, span)) = event else {
+            return Some(Err(()));
+        };
+        match event {
+            // An empty document has a synthetic plain scalar with no source text.
+            Event::Scalar(_, ScalarStyle::Plain, 0, None) if span.slice(input) == Some("") => None,
+            Event::DocumentEnd => {
+                let Some(range) = span.byte_range() else {
+                    return Some(Err(()));
+                };
+                let document = input.get(start..range.end);
+                start = range.end;
+                if !std::mem::take(&mut populated) {
+                    return None;
+                }
+                Some(
+                    document
+                        .ok_or(())
+                        .and_then(|yaml| edgion_resources::yaml::document(yaml).map_err(|_| ())),
+                )
+            }
+            _ => {
+                populated |= event.is_node();
+                None
+            }
+        }
+    })
+}
+
 pub(crate) async fn execute(client: &EdgionClient, paths: &[PathBuf]) -> Result<()> {
     let mut lines = Vec::new();
     let mut different = false;
@@ -33,21 +68,11 @@ pub(crate) async fn execute(client: &EdgionClient, paths: &[PathBuf]) -> Result<
             .map_err(|_| anyhow!("file {}: cannot read manifest", index + 1))?;
         ensure!(bytes.len() <= MAX_BYTES, "file {}: manifest too large", index + 1);
         let start = lines.len();
-        // deserialize_any represents both an empty document and explicit null as unit.
-        // Advance a second cursor only when we need the original root scalar spelling.
-        let mut spellings = yaml_serde::Deserializer::from_slice(&bytes).enumerate();
-        for (index, document) in yaml_serde::Deserializer::from_slice(&bytes).enumerate() {
+        let input = std::str::from_utf8(&bytes).map_err(|_| anyhow!("file {}: invalid UTF-8 manifest", index + 1))?;
+        for document in manifests(input) {
             let number = lines.len() + 1;
-            let manifest::Manifest(local) = manifest::Manifest::deserialize(document)
-                .map_err(|_| anyhow!("document {number}: invalid YAML manifest"))?;
-            if local.is_null() {
-                let empty = spellings
-                    .find(|(i, _)| *i == index)
-                    .and_then(|(_, scalar)| String::deserialize(scalar).ok())
-                    .is_some_and(|spelling| spelling.is_empty());
-                ensure!(empty, "document {number}: expected a resource, found null");
-                continue;
-            }
+            let local = document.map_err(|_| anyhow!("document {number}: invalid YAML manifest"))?;
+            ensure!(!local.is_null(), "document {number}: expected a resource, found null");
             let outcome = compare(client, local)
                 .await
                 .with_context(|| format!("document {number}"))?;

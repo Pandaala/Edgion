@@ -28,7 +28,7 @@ bytes.workspace = true
 # Serialization / schema
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
-yaml_serde.workspace = true
+serde-saphyr.workspace = true
 schemars.workspace = true
 jsonschema.workspace = true
 apollo-parser.workspace = true

@@ -324,7 +324,7 @@ spec:
       defaultConnectTimeout: 5s
       defaultRequestTimeout: 60s
 "#;
-    let config: EdgionGatewayConfig = yaml_serde::from_str(yaml).expect("Failed to parse YAML");
+    let config: EdgionGatewayConfig = crate::yaml::from_str(yaml).expect("Failed to parse YAML");
     assert_eq!(config.metadata.name, Some("test-config".to_string()));
 
     let spec = config.spec;
@@ -340,7 +340,7 @@ metadata:
   name: test-default
 spec: {}
 "#;
-    let config: EdgionGatewayConfig = yaml_serde::from_str(yaml).expect("Should parse defaults");
+    let config: EdgionGatewayConfig = crate::yaml::from_str(yaml).expect("Should parse defaults");
     assert_eq!(config.spec.retry.attempts, 2);
 }
 
@@ -355,7 +355,7 @@ spec:
   retry:
     attempts: 10
 "#;
-    let config: EdgionGatewayConfig = yaml_serde::from_str(yaml).expect("Should parse");
+    let config: EdgionGatewayConfig = crate::yaml::from_str(yaml).expect("Should parse");
     assert_eq!(config.spec.retry.attempts, 10);
     assert!(config.spec.validate_retry().is_empty());
 
@@ -415,8 +415,8 @@ fn egc_dns_resolver_single_bound_edits_need_no_fallback() {
 #[test]
 fn egc_dns_resolver_rejects_non_finite_ttl_factor() {
     let yaml = "ttlFactor: .nan\n";
-    assert!(yaml_serde::from_str::<DnsResolverConfig>(yaml).is_err());
+    assert!(crate::yaml::from_str::<DnsResolverConfig>(yaml).is_err());
     let yaml = "ttlFactor: .inf\n";
-    assert!(yaml_serde::from_str::<DnsResolverConfig>(yaml).is_err());
-    assert!(yaml_serde::from_str::<DnsResolverConfig>("ttlFactor: 0.25\n").is_ok());
+    assert!(crate::yaml::from_str::<DnsResolverConfig>(yaml).is_err());
+    assert!(crate::yaml::from_str::<DnsResolverConfig>("ttlFactor: 0.25\n").is_ok());
 }

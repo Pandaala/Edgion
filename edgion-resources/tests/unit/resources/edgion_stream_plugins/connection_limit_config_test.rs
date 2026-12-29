@@ -35,7 +35,7 @@ fn accepts_bounds_and_rejects_out_of_range_values() {
 #[test]
 fn deserializes_as_stage_one_variant_with_camel_case_config() {
     let plugin: EdgionStreamPlugin =
-        yaml_serde::from_str("type: ConnectionLimit\nconfig:\n  maxConnections: 25\n").unwrap();
+        crate::yaml::from_str("type: ConnectionLimit\nconfig:\n  maxConnections: 25\n").unwrap();
     let EdgionStreamPlugin::ConnectionLimit(config) = &plugin else {
         panic!("expected ConnectionLimit, got {}", plugin.type_name());
     };
@@ -46,7 +46,7 @@ fn deserializes_as_stage_one_variant_with_camel_case_config() {
 
 #[test]
 fn missing_both_limits_fails_shared_validation() {
-    let config: ConnectionLimitConfig = yaml_serde::from_str("{}").unwrap();
+    let config: ConnectionLimitConfig = crate::yaml::from_str("{}").unwrap();
     let error = config.validation_error().unwrap();
     assert!(error.contains("maxConnections") && error.contains("perSourceIp"));
 }

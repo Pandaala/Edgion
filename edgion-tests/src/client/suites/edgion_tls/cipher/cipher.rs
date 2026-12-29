@@ -563,9 +563,9 @@ mod tests {
                 MODERN_CIPHERS,
             ),
         ] {
-            let fixture: yaml_serde::Value = yaml_serde::from_str(yaml).unwrap();
+            let fixture: serde_json::Value = edgion_resources::yaml::from_str(yaml).unwrap();
             let ciphers: Vec<_> = fixture["spec"]["ciphers"]
-                .as_sequence()
+                .as_array()
                 .unwrap()
                 .iter()
                 .map(|cipher| cipher.as_str().unwrap())

@@ -107,10 +107,10 @@ struct Bundle {
     phrase_assets: Vec<Member>,
 }
 fn load(profile: &str) -> Fallible<Bundle> {
-    let value: yaml_serde::Value = yaml_serde::from_slice(&fs::read(format!(
+    let value: serde_json::Value = serde_saphyr::from_slice(&fs::read(format!(
         "{PACKAGE}/generated/EdgionConfigData_crs-supported-{profile}.yaml"
     ))?)?;
-    Ok(yaml_serde::from_value(value["spec"]["data"]["config"].clone())?)
+    Ok(serde_json::from_value(value["spec"]["data"]["config"].clone())?)
 }
 fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))

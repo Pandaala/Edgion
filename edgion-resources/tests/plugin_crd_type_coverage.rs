@@ -63,7 +63,8 @@ fn stage_exception_table_has_no_request_only_entries() {
 fn auth_failure_delay_crd_bounds_match_the_shared_limit() {
     use edgion_resources::resources::edgion_plugins::plugin_configs::MAX_AUTH_FAILURE_DELAY_MS;
 
-    let doc: Value = yaml_serde::from_str(include_str!("../../config/crd/edgion-crd/edgion_plugins_crd.yaml")).unwrap();
+    let doc: Value =
+        edgion_resources::yaml::from_str(include_str!("../../config/crd/edgion-crd/edgion_plugins_crd.yaml")).unwrap();
     for version in doc["spec"]["versions"].as_array().unwrap() {
         let spec = &version["schema"]["openAPIV3Schema"]["properties"]["spec"]["properties"];
         let config = &spec["requestPlugins"]["items"]["properties"]["config"]["properties"];
@@ -81,7 +82,7 @@ fn auth_failure_delay_crd_bounds_match_the_shared_limit() {
 #[test]
 fn plugin_crd_types_are_open_strings_in_every_stage() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../config/crd/edgion-crd/edgion_plugins_crd.yaml");
-    let doc: Value = yaml_serde::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let doc: Value = edgion_resources::yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let props = &doc["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]["properties"];
     for stage in [
         "requestPlugins",

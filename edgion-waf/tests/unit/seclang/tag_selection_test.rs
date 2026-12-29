@@ -96,11 +96,11 @@ fn structured_wire_is_strict_and_canonical_bytes_are_exact() {
             "accepted {value}"
         );
     }
-    assert!(yaml_serde::from_str::<WafRuleSelection>(
+    assert!(serde_saphyr::from_str::<WafRuleSelection>(
         "include:\n  allOf:\n    - tag: language-php\n    - not: {phase: 1}\n"
     )
     .is_ok());
-    assert!(yaml_serde::from_str::<WafRuleSelection>("include: true\ninclude: false\n").is_err());
+    assert!(serde_saphyr::from_str::<WafRuleSelection>("include: true\ninclude: false\n").is_err());
     // ConfigData's preexisting normalized DOM has already collapsed duplicate JSON keys.
     let normalized: serde_json::Value = serde_json::from_str(r#"{"include":true,"include":false}"#).unwrap();
     assert_eq!(
@@ -370,26 +370,16 @@ fn cumulative_budget_can_reject_after_the_baseline_was_admitted() {
 fn yaml_tag_scalars_preserve_types_without_coercion() {
     for value in ["123", "true", "false", "null", "~", "1.5", "[]", "{}"] {
         assert!(
-            yaml_serde::from_str::<WafRuleSelection>(&format!("include: {{tag: {value}}}")).is_err(),
+            serde_saphyr::from_str::<WafRuleSelection>(&format!("include: {{tag: {value}}}")).is_err(),
             "{value}"
         );
     }
     for value in ["'123'", "'true'", "'null'", "language-php"] {
         assert!(
-            yaml_serde::from_str::<WafRuleSelection>(&format!("include: {{tag: {value}}}")).is_ok(),
+            serde_saphyr::from_str::<WafRuleSelection>(&format!("include: {{tag: {value}}}")).is_ok(),
             "{value}"
         );
     }
-    for value in ["'1'", "true", "null", "1.0"] {
-        for field in ["ruleId", "phase"] {
-            assert!(
-                yaml_serde::from_str::<WafRuleSelection>(&format!("include: {{{field}: {value}}}")).is_err(),
-                "{field}: {value}"
-            );
-        }
-        assert!(yaml_serde::from_str::<WafRuleSelection>(&format!(
-            "include: {{ruleIdRange: {{start: {value}, end: 2}}}}"
-        ))
-        .is_err());
-    }
+    // The typed numeric checks use the production YAML adapter in
+    // edgion-resources/tests/waf_tag_selection.rs.
 }

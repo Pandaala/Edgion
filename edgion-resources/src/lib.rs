@@ -30,6 +30,7 @@ pub mod schema_check;
 pub mod sensitive;
 pub mod uri_utils;
 pub mod work_dir;
+pub mod yaml;
 
 // Re-export common types
 pub use self::common::{KeyGet, KeySet};

@@ -95,7 +95,7 @@ async fn seed(state: &AdminState, body: Value) {
     }
 }
 async fn stored(state: &AdminState) -> Value {
-    yaml_serde::from_str(
+    edgion_resources::yaml::from_str(
         &state
             .conf_center()
             .get_source_one("EdgionConfigData", Some("default"), "override")

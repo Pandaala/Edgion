@@ -32,12 +32,12 @@ fn original_supported_bundle_keeps_logical_rules_with_shared_physical_regexes() 
         let path = root.join(format!(
             "config/waf/crs-4.25.1-supported-v1/generated/EdgionConfigData_crs-supported-{profile}.yaml"
         ));
-        let value: yaml_serde::Value = yaml_serde::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let value: serde_json::Value = serde_saphyr::from_slice(&std::fs::read(path).unwrap()).unwrap();
         value["spec"]["data"]["config"].clone()
     });
     let roots = bundles.each_ref().map(|bundle| {
         bundle["roots"]
-            .as_sequence()
+            .as_array()
             .unwrap()
             .iter()
             .map(|root| root.as_str().unwrap())
@@ -45,7 +45,7 @@ fn original_supported_bundle_keeps_logical_rules_with_shared_physical_regexes() 
     });
     let rules = bundles.each_ref().map(|bundle| {
         bundle["rules"]
-            .as_sequence()
+            .as_array()
             .unwrap()
             .iter()
             .map(|member| RuleBundleMember {
@@ -56,7 +56,7 @@ fn original_supported_bundle_keeps_logical_rules_with_shared_physical_regexes() 
     });
     let assets = bundles.each_ref().map(|bundle| {
         bundle["phraseAssets"]
-            .as_sequence()
+            .as_array()
             .unwrap()
             .iter()
             .map(|member| RuleBundleMember {
@@ -2336,7 +2336,7 @@ fn static_selection_prunes_exclusive_plans_but_preserves_shared_target_regex() {
     let baseline = with_validated(source, |validated| {
         compile_validated(validated, None, CompilerLimits::default()).unwrap()
     });
-    let program = yaml_serde::from_str::<WafRuleSelection>("exclude: {tag: drop}")
+    let program = serde_saphyr::from_str::<WafRuleSelection>("exclude: {tag: drop}")
         .unwrap()
         .prepare()
         .unwrap();

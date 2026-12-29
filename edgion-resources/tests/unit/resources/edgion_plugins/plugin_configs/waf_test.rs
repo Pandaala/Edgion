@@ -52,7 +52,7 @@ fn selection_config(source: &str, expression: &str) -> WafConfig {
                 "default".into(),
                 WafProfile {
                     bundle_refs: vec![reference],
-                    rule_selection: yaml_serde::from_str(expression).unwrap(),
+                    rule_selection: crate::yaml::from_str(expression).unwrap(),
                 },
             )]),
         }),
@@ -81,7 +81,7 @@ fn static_selection_recompiles_from_identical_original_sources_and_transport() {
         .profiles
         .get_mut("default")
         .unwrap()
-        .rule_selection = yaml_serde::from_str("include: {tag: company/b}").unwrap();
+        .rule_selection = crate::yaml::from_str("include: {tag: company/b}").unwrap();
     let ids = |config: &WafConfig| {
         config
             .compile_generation()
@@ -606,7 +606,7 @@ fn priority_defaults_to_zero_and_rejects_out_of_range_values() {
 
 #[test]
 fn delegation_precedence_parses_from_yaml_and_omits_the_default() {
-    let parent: WafConfig = yaml_serde::from_str("policyRef:\n  name: policy\ndelegationPrecedence: parent\n")
+    let parent: WafConfig = crate::yaml::from_str("policyRef:\n  name: policy\ndelegationPrecedence: parent\n")
         .expect("`parent` is a valid precedence");
     assert_eq!(parent.delegation_precedence, WafDelegationPrecedence::Parent);
     let wire = serde_json::to_value(&parent).unwrap();
@@ -615,8 +615,8 @@ fn delegation_precedence_parses_from_yaml_and_omits_the_default() {
     assert_eq!(restored.delegation_precedence, WafDelegationPrecedence::Parent);
 
     let explicit_child: WafConfig =
-        yaml_serde::from_str("policyRef:\n  name: policy\ndelegationPrecedence: child\n").unwrap();
-    let omitted: WafConfig = yaml_serde::from_str("policyRef:\n  name: policy\n").unwrap();
+        crate::yaml::from_str("policyRef:\n  name: policy\ndelegationPrecedence: child\n").unwrap();
+    let omitted: WafConfig = crate::yaml::from_str("policyRef:\n  name: policy\n").unwrap();
     for config in [&explicit_child, &omitted] {
         assert_eq!(config.delegation_precedence, WafDelegationPrecedence::Child);
         assert!(
@@ -630,7 +630,7 @@ fn delegation_precedence_parses_from_yaml_and_omits_the_default() {
 
     for unknown in ["Parent", "outermost", "\"\""] {
         assert!(
-            yaml_serde::from_str::<WafConfig>(&format!(
+            crate::yaml::from_str::<WafConfig>(&format!(
                 "policyRef:\n  name: policy\ndelegationPrecedence: {unknown}\n"
             ))
             .is_err(),
@@ -974,8 +974,8 @@ fn dynamic_json_fixture_profiles_keep_valid_invalid_and_zero_limit_purposes() {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
                 "../edgion-tests/{tree}/conf/EdgionPlugins/Waf/DynamicTest/updates/to_json_{phase}/EdgionPlugins_waf-dynamic.yaml"
             ));
-            let document: yaml_serde::Value = yaml_serde::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-            let config: WafConfig = yaml_serde::from_value(document["spec"]["waf"].clone()).unwrap();
+            let document: serde_json::Value = crate::yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let config: WafConfig = serde_json::from_value(document["spec"]["waf"].clone()).unwrap();
             assert_eq!(config.request_body.prefix_size_bytes().is_err(), phase == "invalid");
             assert_eq!(
                 config.request_body.json.unwrap().inspection_limits(64).lexical.max_work == 0,
@@ -1050,24 +1050,24 @@ fn xml_dynamic_fixtures_pin_valid_bundles_and_strict_static_xml_demands() {
             let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
                 "../edgion-tests/{tree}/conf/EdgionPlugins/Waf/DynamicTest/updates/to_xml_{phase}"
             ));
-            let bundle: yaml_serde::Value = yaml_serde::from_str(
+            let bundle: serde_json::Value = crate::yaml::from_str(
                 &std::fs::read_to_string(base.join(format!("EdgionConfigData_waf-rules-{version}.yaml"))).unwrap(),
             )
             .unwrap();
             let data: crate::resources::WafRuleBundleData =
-                yaml_serde::from_value(bundle["spec"]["data"]["config"].clone()).unwrap();
+                serde_json::from_value(bundle["spec"]["data"]["config"].clone()).unwrap();
             data.validate().unwrap();
-            let policy: yaml_serde::Value =
-                yaml_serde::from_str(&std::fs::read_to_string(base.join("EdgionConfigData_waf-policy.yaml")).unwrap())
+            let policy: serde_json::Value =
+                crate::yaml::from_str(&std::fs::read_to_string(base.join("EdgionConfigData_waf-policy.yaml")).unwrap())
                     .unwrap();
             assert_eq!(
                 policy["spec"]["data"]["config"]["profiles"]["baseline"]["bundleRefs"][0]["expectedDigest"].as_str(),
                 Some(data.compute_digest().as_str())
             );
-            let plugin: yaml_serde::Value =
-                yaml_serde::from_str(&std::fs::read_to_string(base.join("EdgionPlugins_waf-dynamic.yaml")).unwrap())
+            let plugin: serde_json::Value =
+                crate::yaml::from_str(&std::fs::read_to_string(base.join("EdgionPlugins_waf-dynamic.yaml")).unwrap())
                     .unwrap();
-            let mut config: WafConfig = yaml_serde::from_value(plugin["spec"]["waf"].clone()).unwrap();
+            let mut config: WafConfig = serde_json::from_value(plugin["spec"]["waf"].clone()).unwrap();
             assert_eq!(config.request_body.inspection, WafRequestBodyInspection::Full);
             assert!(config.request_body.json.is_none());
             config.rules = data.rules[0].content.clone();

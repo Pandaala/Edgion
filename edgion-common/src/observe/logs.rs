@@ -22,6 +22,11 @@ fn within_target(target: &str, parent: &str) -> bool {
 }
 
 fn system_log_event_allowed(target: &str, level: &Level) -> bool {
+    // Config::infer traces kubeconfig parse errors before in-cluster fallback.
+    // These errors can contain credentials even when inference succeeds.
+    if target == "kube_client::config" && level == &Level::TRACE {
+        return false;
+    }
     if SENSITIVE_TRANSPORT_TARGETS
         .iter()
         .any(|parent| within_target(target, parent))

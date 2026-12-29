@@ -747,7 +747,7 @@ async fn recover_initially_missing_certificate(ctx: &ScenarioCtx) -> Result<()> 
             }
         });
         let response = client
-            .create("Secret", Some(NAMESPACE), yaml_serde::to_string(&secret)?)
+            .create("Secret", Some(NAMESPACE), serde_saphyr::to_string(&secret)?)
             .await?;
         ensure!(response.status().is_success(), "certificate Secret creation failed");
         let deadline = Instant::now() + CONVERGENCE;

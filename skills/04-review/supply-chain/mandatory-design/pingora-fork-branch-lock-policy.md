@@ -73,7 +73,12 @@ override from consumer verification.
 
 ### Current development lock
 
-The fork family resolves to `edgion_v0.9.1_main@f5166596693188313ad89afbb44b1804e7e5c650` from Git. The connection admission permit is included in this revision. Earlier source inspections and test results below apply to their recorded revisions.
+The December 29 lock resolves the fork family to
+`edgion_v0.9.1_main@9eb88ed1bb5a80335e9c2c5089d03b6da8c7e75a` from Git.
+This revision still includes `pingora-core`'s `serde_yaml` dependency.
+A separate local checkout cannot establish the consumer's dependency graph.
+The earlier `f5166596` inspection covered the connection admission permit.
+Recheck the lock and resolved sources on every fork update.
 
 ### Historical: `edgion_v0.9.1` rebase
 

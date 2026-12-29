@@ -679,9 +679,9 @@ on downstream listeners, independent of whether the binary is a FIPS build.
   but does not by itself establish certificate scope, provenance, or deployment compliance.
 
 **Accepted values.** Only the three strings above — no legacy booleans, no legacy truthy/falsey
-tokens. A YAML boolean (`fips_policy: true`) is a hard deserialize error. YAML 1.1 reads a bare
-`on` / `off` scalar as a boolean, so those two values must be quoted: `fips_policy: "on"` /
-`fips_policy: "off"`; `auto` needs no quoting.
+tokens. A YAML boolean (`fips_policy: true`) is a hard deserialize error. The Gateway reads bare
+`on` and `off` as strings. Quote them for YAML 1.1 tools that interpret them as
+booleans. The value `auto` needs no quoting.
 
 **Resolution order, highest first: env → CLI → config file → `auto`.**
 

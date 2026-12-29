@@ -142,14 +142,15 @@ impl ErrorStatus {
 // Shared resource parsing (used by both FileSystem and Etcd backends)
 // ============================================================================
 
-use edgion_resources::{ResourceKind, ResourceMeta};
+use edgion_resources::{yaml, ResourceKind, ResourceMeta};
 use kube::Resource;
 use serde::de::{DeserializeOwned, Error as _};
+use serde_saphyr::Error as YamlError;
 use std::fmt::Debug;
 
 /// Check a raw Gateway API document before typed serde can discard TypeMeta.
 /// Only explicitly inventoried source versions are admitted.
-pub fn validate_gateway_api_source(kind: ResourceKind, value: &yaml_serde::Value) -> Result<(), String> {
+pub fn validate_gateway_api_source(kind: ResourceKind, value: &Value) -> Result<(), String> {
     use edgion_resources::gateway_api_support::{canonical_sources, source_for, GROUP};
 
     let mut sources = canonical_sources().filter(|source| source.kind == kind.as_str());
@@ -160,13 +161,13 @@ pub fn validate_gateway_api_source(kind: ResourceKind, value: &yaml_serde::Value
         return Err(format!("{} has ambiguous canonical source versions", kind.as_str()));
     }
 
-    let actual_kind = value.get("kind").and_then(yaml_serde::Value::as_str);
+    let actual_kind = value.get("kind").and_then(Value::as_str);
     if actual_kind != Some(source.kind) {
         return Err(format!("{} kind must be {}", kind.as_str(), source.kind));
     }
     let actual_version = value
         .get("apiVersion")
-        .and_then(yaml_serde::Value::as_str)
+        .and_then(Value::as_str)
         .and_then(|api_version| api_version.strip_prefix(&format!("{GROUP}/")));
     if actual_version.is_none_or(|version| source_for(source.kind, version).is_none()) {
         return Err(format!(
@@ -201,7 +202,7 @@ fn validate_registered_source_version(kind: &str, api_version: Option<&str>) -> 
 /// Parse YAML content into a resource.
 ///
 /// Gateway API sources are checked against the canonical inventory first.
-pub fn parse_resource_content<K>(content: &str) -> yaml_serde::Result<K>
+pub fn parse_resource_content<K>(content: &str) -> Result<K, YamlError>
 where
     K: ResourceMeta + Resource + Clone + Send + Sync + Debug + serde::Serialize + DeserializeOwned + 'static,
 {
@@ -209,7 +210,7 @@ where
 }
 
 /// Static backends validate selected alpha sources before canonical conversion.
-pub fn parse_resource_content_offline<K>(content: &str) -> yaml_serde::Result<K>
+pub fn parse_resource_content_offline<K>(content: &str) -> Result<K, YamlError>
 where
     K: ResourceMeta + Resource + Clone + Send + Sync + Debug + serde::Serialize + DeserializeOwned + 'static,
 {
@@ -221,7 +222,7 @@ where
         ResourceKind::GRPCRoute | ResourceKind::TCPRoute | ResourceKind::UDPRoute
     ) && resource.meta().namespace.as_deref().unwrap_or("").is_empty()
     {
-        return Err(yaml_serde::Error::custom(format!(
+        return Err(YamlError::custom(format!(
             "{} requires an explicit metadata.namespace",
             kind.as_str()
         )));
@@ -229,15 +230,42 @@ where
     Ok(resource)
 }
 
-fn parse_resource_content_inner<K>(content: &str, validate_alpha_schema: bool) -> yaml_serde::Result<K>
+fn parse_resource_content_inner<K>(content: &str, offline: bool) -> Result<K, YamlError>
 where
     K: ResourceMeta + Resource + Clone + Send + Sync + Debug + serde::Serialize + DeserializeOwned + 'static,
 {
     let kind = K::resource_kind();
 
-    let raw: yaml_serde::Value = yaml_serde::from_str(content)?;
-    validate_gateway_api_source(kind, &raw).map_err(yaml_serde::Error::custom)?;
-    let source_version = raw.get("apiVersion").and_then(yaml_serde::Value::as_str);
+    // FileSystem and etcd persist errors in status and log them. A parser
+    // error may quote a credential even when source snippets are disabled.
+    let decode_error = |error: YamlError| {
+        if offline {
+            YamlError::custom(yaml::diagnostic(&error))
+        } else {
+            error
+        }
+    };
+    let advisory = matches!(
+        kind,
+        ResourceKind::EdgionPlugins
+            | ResourceKind::EdgionStreamPlugins
+            | ResourceKind::EdgionConfigData
+            | ResourceKind::LinkSys
+    );
+    let raw = match yaml::document(content) {
+        Ok(raw) => raw,
+        // A complex YAML mapping key can be skipped by the typed parser but
+        // cannot be represented in a JSON diagnostic view. Syntax, duplicate
+        // key and budget errors remain fatal before typed deserialization.
+        Err(error @ (YamlError::Unexpected { .. } | YamlError::SerdeInvalidType { .. })) if advisory => {
+            let mut parsed = yaml::from_str::<K>(content).map_err(decode_error)?;
+            populate_unknown_fields_non_fatal(kind, Err(error), &mut parsed);
+            return Ok(parsed);
+        }
+        Err(error) => return Err(decode_error(error)),
+    };
+    validate_gateway_api_source(kind, &raw).map_err(YamlError::custom)?;
+    let source_version = raw.get("apiVersion").and_then(Value::as_str);
     let beta_source = source_version == Some("gateway.networking.k8s.io/v1beta1");
 
     if matches!(
@@ -250,12 +278,12 @@ where
     ) && source_version != Some("gateway.networking.k8s.io/v1")
     {
         let mut source = raw;
-        if validate_alpha_schema {
+        if offline {
             let version = source
                 .get("apiVersion")
-                .and_then(yaml_serde::Value::as_str)
+                .and_then(Value::as_str)
                 .and_then(|value| value.strip_prefix("gateway.networking.k8s.io/"))
-                .ok_or_else(|| yaml_serde::Error::custom("Missing Gateway API source version"))?;
+                .ok_or_else(|| YamlError::custom("Missing Gateway API source version"))?;
             static SOURCE_SCHEMAS: OnceLock<Result<crate::conf_mgr::SchemaValidator, String>> = OnceLock::new();
             let schemas = SOURCE_SCHEMAS.get_or_init(|| {
                 let crd_dir = edgion_resources::work_dir().resolve("config/crd");
@@ -267,45 +295,43 @@ where
                 };
                 crate::conf_mgr::SchemaValidator::from_crd_dir(&crd_dir).map_err(|error| error.to_string())
             });
-            let schemas = schemas
-                .as_ref()
-                .map_err(|error| yaml_serde::Error::custom(error.as_str()))?;
-            let source_json = serde_json::to_value(&source).map_err(yaml_serde::Error::custom)?;
+            let schemas = schemas.as_ref().map_err(|error| YamlError::custom(error.as_str()))?;
             schemas
-                .validate_gateway_source("gateway.networking.k8s.io", version, kind.as_str(), &source_json)
-                .map_err(yaml_serde::Error::custom)?;
+                .validate_gateway_source("gateway.networking.k8s.io", version, kind.as_str(), &source)
+                .map_err(YamlError::custom)?;
         }
-        source["apiVersion"] = yaml_serde::Value::String("gateway.networking.k8s.io/v1".to_string());
-        return yaml_serde::from_value(source);
+        source["apiVersion"] = Value::String("gateway.networking.k8s.io/v1".to_string());
+        return serde_json::from_value(source).map_err(|error| decode_error(YamlError::custom(error)));
     }
 
     // Drop the raw view before text decoding unless advisory diagnostics need it.
-    let diagnostic_raw = matches!(
-        kind,
-        ResourceKind::EdgionPlugins
-            | ResourceKind::EdgionStreamPlugins
-            | ResourceKind::EdgionConfigData
-            | ResourceKind::LinkSys
-    )
-    .then_some(raw);
+    let diagnostic_raw = advisory.then_some(raw);
     let mut parsed = if kind == ResourceKind::Gateway && beta_source {
-        let beta: edgion_resources::GatewayBeta = yaml_serde::from_str(content)?;
+        let beta: edgion_resources::GatewayBeta = yaml::resource(content).map_err(decode_error)?;
         let canonical: edgion_resources::Gateway = beta.into();
-        yaml_serde::from_value(yaml_serde::to_value(canonical)?)?
+        serde_json::to_value(canonical)
+            .and_then(serde_json::from_value)
+            .map_err(|error| decode_error(YamlError::custom(error)))?
     } else if kind == ResourceKind::HTTPRoute && beta_source {
-        let beta: edgion_resources::HTTPRouteBeta = yaml_serde::from_str(content)?;
+        let beta: edgion_resources::HTTPRouteBeta = yaml::resource(content).map_err(decode_error)?;
         let canonical: edgion_resources::HTTPRoute = beta.into();
-        yaml_serde::from_value(yaml_serde::to_value(canonical)?)?
+        serde_json::to_value(canonical)
+            .and_then(serde_json::from_value)
+            .map_err(|error| decode_error(YamlError::custom(error)))?
     } else if kind == ResourceKind::GatewayClass && beta_source {
-        let beta: edgion_resources::GatewayClassBeta = yaml_serde::from_str(content)?;
+        let beta: edgion_resources::GatewayClassBeta = yaml::resource(content).map_err(decode_error)?;
         let canonical: edgion_resources::GatewayClass = beta.into();
-        yaml_serde::from_value(yaml_serde::to_value(canonical)?)?
+        serde_json::to_value(canonical)
+            .and_then(serde_json::from_value)
+            .map_err(|error| decode_error(YamlError::custom(error)))?
     } else if kind == ResourceKind::ReferenceGrant && beta_source {
-        let beta: edgion_resources::ReferenceGrantBeta = yaml_serde::from_str(content)?;
+        let beta: edgion_resources::ReferenceGrantBeta = yaml::resource(content).map_err(decode_error)?;
         let canonical: edgion_resources::ReferenceGrant = beta.into();
-        yaml_serde::from_value(yaml_serde::to_value(canonical)?)?
+        serde_json::to_value(canonical)
+            .and_then(serde_json::from_value)
+            .map_err(|error| decode_error(YamlError::custom(error)))?
     } else {
-        yaml_serde::from_str::<K>(content)?
+        yaml::resource::<K>(content).map_err(decode_error)?
     };
 
     // FileSystem/etcd unknown-field diagnostic: the Kubernetes watcher
@@ -315,7 +341,7 @@ where
     // "Kubernetes ingress" specifically (see its doc comment), so it is NOT
     // consulted here — FileSystem/etcd content is checked unconditionally.
     if let Some(raw) = diagnostic_raw {
-        populate_unknown_fields_non_fatal(kind, &raw, &mut parsed);
+        populate_unknown_fields_non_fatal(kind, Ok(raw), &mut parsed);
     }
 
     Ok(parsed)
@@ -327,15 +353,15 @@ where
 /// This is shared by FileSystem/etcd ingestion and the Admin create, update,
 /// and validate endpoints so every ingress applies the same atomic API
 /// promotion boundary.
-pub fn validate_resource_api_version<K>(content: &str) -> yaml_serde::Result<()>
+pub fn validate_resource_api_version<K>(content: &str) -> Result<(), YamlError>
 where
     K: ResourceMeta,
 {
     if edgion_resources::gateway_api_support::canonical_sources()
         .any(|source| source.kind == K::resource_kind().as_str())
     {
-        let value: yaml_serde::Value = yaml_serde::from_str(content)?;
-        validate_gateway_api_source(K::resource_kind(), &value).map_err(yaml_serde::Error::custom)?;
+        let value: Value = yaml::document(content)?;
+        validate_gateway_api_source(K::resource_kind(), &value).map_err(YamlError::custom)?;
     }
 
     Ok(())
@@ -348,12 +374,8 @@ mod gateway_api_version_guard_tests;
 /// Populate `spec.unknown_fields` on an already-parsed resource supported by
 /// the unknown-field diagnostic, for the FileSystem/etcd loader seam.
 ///
-/// Non-fatal by design: unlike the Kubernetes hook, this
-/// borrows a raw YAML view that may contain shapes `serde_json::Value` cannot
-/// represent (a non-string map key, `!!binary`, a YAML tag). This diagnostic
-/// must never turn an otherwise-loadable document into a load failure, so any
-/// conversion error here just skips the check and the caller's typed
-/// parse (already completed above) is returned unchanged.
+/// An unrepresentable diagnostic view must not turn a typed success into
+/// a load failure.
 ///
 /// `K` is generic over every resource kind `parse_resource_content` serves,
 /// so `Any::downcast_mut` is the minimal way to reach the concrete
@@ -361,15 +383,15 @@ mod gateway_api_version_guard_tests;
 /// for a diagnostic only four kinds need. The
 /// `K: 'static` bound `parse_resource_content` already carries makes this
 /// sound.
-fn populate_unknown_fields_non_fatal<K: 'static>(kind: ResourceKind, yaml_value: &yaml_serde::Value, parsed: &mut K) {
-    let json_value: Value = match serde_json::to_value(yaml_value) {
+fn populate_unknown_fields_non_fatal<K: 'static>(kind: ResourceKind, raw: Result<Value, YamlError>, parsed: &mut K) {
+    let json_value = match raw {
         Ok(v) => v,
         Err(err) => {
             tracing::warn!(
                 component = "conf_center",
                 event = "unknown_fields_json_convert_skip",
                 kind = ?kind,
-                error = %err,
+                error = %yaml::diagnostic(&err),
                 "skipping unknown-field check: YAML document does not convert to JSON"
             );
             return;
@@ -507,11 +529,11 @@ pub(crate) fn merge_operator_update_values(current: Value, requested: Value) -> 
 /// `observedGeneration` reconciliation, and would diverge from the file-watcher
 /// path, which takes generation straight from the operator's YAML.
 pub(crate) fn merge_operator_update_yaml(current: &str, requested: &str) -> Result<String, ConfWriterError> {
-    let current: Value = yaml_serde::from_str(current).map_err(|source| ConfWriterError::ParseError {
+    let current: Value = yaml::document(current).map_err(|source| ConfWriterError::ParseError {
         context: "Failed to parse current resource for update",
         source: source.into(),
     })?;
-    let requested: Value = yaml_serde::from_str(requested).map_err(|source| ConfWriterError::ParseError {
+    let requested: Value = yaml::document(requested).map_err(|source| ConfWriterError::ParseError {
         context: "Failed to parse updated resource",
         source: source.into(),
     })?;
@@ -536,7 +558,7 @@ pub(crate) fn merge_operator_update_yaml(current: &str, requested: &str) -> Resu
             metadata.insert(key, value);
         }
     }
-    yaml_serde::to_string(&merged).map_err(|source| ConfWriterError::ParseError {
+    serde_saphyr::to_string(&merged).map_err(|source| ConfWriterError::ParseError {
         context: "Failed to serialize merged resource update",
         source: source.into(),
     })
@@ -545,7 +567,7 @@ pub(crate) fn merge_operator_update_yaml(current: &str, requested: &str) -> Resu
 /// Enforce an optional client precondition against the resource read inside
 /// the backend's atomic update window.
 pub(crate) fn ensure_expected_resource_version(current: &str, expected: Option<&str>) -> Result<(), ConfWriterError> {
-    let current: Value = yaml_serde::from_str(current).map_err(|source| ConfWriterError::ParseError {
+    let current: Value = yaml::document(current).map_err(|source| ConfWriterError::ParseError {
         context: "Failed to parse current resourceVersion",
         source: source.into(),
     })?;

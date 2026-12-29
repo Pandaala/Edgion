@@ -827,7 +827,6 @@ impl GeoRestrictionTestSuite {
 
 /// Restore the exact original native/K8s resource, including group names and adjacent ACLs.
 async fn restore_geo_fixture(ctx: &TestContext) -> Result<(), String> {
-    use serde::Deserialize;
     let source = if k8s_mode() {
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -841,10 +840,11 @@ async fn restore_geo_fixture(ctx: &TestContext) -> Result<(), String> {
     };
     let yaml = {
         let mut selected = None;
-        for document in yaml_serde::Deserializer::from_str(source) {
-            let value = yaml_serde::Value::deserialize(document).map_err(|error| error.to_string())?;
+        for value in
+            edgion_resources::yaml::from_multiple::<serde_json::Value>(source).map_err(|error| error.to_string())?
+        {
             if value["kind"].as_str() == Some("EdgionPlugins") && value["metadata"]["name"].as_str() == Some("geo-rr") {
-                selected = Some(yaml_serde::to_string(&value).map_err(|error| error.to_string())?);
+                selected = Some(serde_saphyr::to_string(&value).map_err(|error| error.to_string())?);
                 break;
             }
         }

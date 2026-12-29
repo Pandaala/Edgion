@@ -120,15 +120,18 @@ pub struct EdgionGatewayConfig {
     pub config_file: Option<String>,
 
     #[command(flatten)]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "edgion_resources::yaml::settings")]
     pub gateway: GatewayConfig,
 
     #[command(flatten)]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "edgion_resources::yaml::settings")]
     pub logging: LoggingConfig,
 
     #[arg(skip)]
-    #[serde(default = "default_access_log_config")]
+    #[serde(
+        default = "default_access_log_config",
+        deserialize_with = "edgion_resources::yaml::settings"
+    )]
     pub access_log: LogConfig,
 
     /// Sensitive data masking for access logs. Defaults to `replace`
@@ -158,28 +161,34 @@ pub struct EdgionGatewayConfig {
     pub access_log_options: edgion_resources::observe::AccessLogOptions,
 
     #[arg(skip)]
-    #[serde(default = "default_ssl_log_config")]
+    #[serde(
+        default = "default_ssl_log_config",
+        deserialize_with = "edgion_resources::yaml::settings"
+    )]
     pub ssl_log: LogConfig,
 
     #[arg(skip)]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "edgion_resources::yaml::settings")]
     pub tcp_log: LogConfig,
 
     #[arg(skip)]
-    #[serde(default = "default_tls_log_config")]
+    #[serde(
+        default = "default_tls_log_config",
+        deserialize_with = "edgion_resources::yaml::settings"
+    )]
     pub tls_log: LogConfig,
 
     #[arg(skip)]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "edgion_resources::yaml::settings")]
     pub udp_log: LogConfig,
 
     #[command(flatten)]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "edgion_resources::yaml::settings")]
     pub server: ServerConfig,
 
     /// Metrics configuration
     #[arg(skip)]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "edgion_resources::yaml::settings")]
     pub metrics: MetricsConfig,
 
     /// RateLimitLocal plugin global configuration
@@ -1423,33 +1432,35 @@ impl EdgionGatewayConfig {
     }
 }
 
-fn deserialize_process_config(
-    content: &str,
-) -> std::result::Result<(EdgionGatewayConfig, UnknownConfigFields), yaml_serde::Error> {
-    struct ProcessConfigInput(EdgionGatewayConfig);
-
-    impl<'de> Deserialize<'de> for ProcessConfigInput {
-        fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-        where
-            D: serde::Deserializer<'de>,
-        {
-            yaml_serde::with::singleton_map_recursive::deserialize(deserializer).map(Self)
-        }
-    }
-
-    let de = yaml_serde::Deserializer::from_str(content);
+fn deserialize_process_config(content: &str) -> Result<(EdgionGatewayConfig, UnknownConfigFields)> {
     let mut unknown_fields = UnknownConfigFields::default();
     // Ignoring a retired path guard could silently drop an operator's rejection policy.
     let mut retired_path_config = false;
-    let ProcessConfigInput(config) = serde_ignored::deserialize(de, |path| {
-        let path = path.to_string();
-        retired_path_config |= path == "path_normalization";
-        unknown_fields.record(&path);
-    })?;
+    let config =
+        serde_saphyr::with_deserializer_from_str_with_options(content, edgion_resources::yaml::options(), |de| {
+            let mut record = |field: serde_ignored::Path<'_>| {
+                // Only the synthetic child of Spanned is bookkeeping. Never
+                // suppress a real operator key with the same spelling.
+                if let serde_ignored::Path::Map {
+                    parent: serde_ignored::Path::NewtypeStruct { .. },
+                    key,
+                } = &field
+                {
+                    if key == "__serde_saphyr_private_spanned" {
+                        return;
+                    }
+                }
+                let path = field.to_string();
+                let path = path.replacen(".?.value.?.", ".", 1);
+                retired_path_config |= path == "path_normalization";
+                unknown_fields.record(&path);
+            };
+            let tracked = serde_ignored::Deserializer::new(de, &mut record);
+            EdgionGatewayConfig::deserialize(edgion_resources::yaml::Strict(tracked))
+        })
+        .map_err(|error| anyhow::anyhow!(edgion_resources::yaml::diagnostic(&error)))?;
     if retired_path_config {
-        return Err(serde::de::Error::custom(
-            "path_normalization moved to EdgionGatewayConfig.spec.pathNormalization",
-        ));
+        anyhow::bail!("path_normalization moved to EdgionGatewayConfig.spec.pathNormalization");
     }
     Ok((config, unknown_fields))
 }

@@ -114,8 +114,9 @@ fn sweep() -> SweepResult {
             let text =
                 std::fs::read_to_string(file).unwrap_or_else(|e| panic!("failed to read {}: {e}", file.display()));
 
-            for doc in yaml_serde::Deserializer::from_str(&text) {
-                let value: serde_json::Value = match serde::Deserialize::deserialize(doc) {
+            let mut input = text.as_bytes();
+            for doc in serde_saphyr::read_with_options(&mut input, edgion_resources::yaml::options()) {
+                let value: serde_json::Value = match doc {
                     Ok(v) => v,
                     // Non-resource / non-YAML-object documents (e.g. an empty `---` separator) are
                     // not this sweep's concern.

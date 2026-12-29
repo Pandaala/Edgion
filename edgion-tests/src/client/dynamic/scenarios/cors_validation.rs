@@ -329,7 +329,7 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
                 ("valid", Phase::Valid),
             ] {
                 if matches!(phase, Phase::InvalidConfig) {
-                    let malformed = yaml_serde::to_string(&plugin(phase))?;
+                    let malformed = serde_saphyr::to_string(&plugin(phase))?;
                     let response = client
                         .update("EdgionPlugins", Some(NS), NAME, malformed.clone())
                         .await?;
@@ -359,7 +359,7 @@ fn run(ctx: ScenarioCtx) -> ScenarioRunFuture {
                 crate::dynamic::apply::apply_yaml_documents(
                     &client,
                     &ctx.resolve("phase.yaml"),
-                    &yaml_serde::to_string(&plugin(phase))?,
+                    &serde_saphyr::to_string(&plugin(phase))?,
                 )
                 .await?;
                 ctx.wait_phase(SCENARIO, name, Duration::from_secs(20)).await?;

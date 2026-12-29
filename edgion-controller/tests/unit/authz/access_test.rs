@@ -53,7 +53,7 @@ fn wildcards_expand_only_bounded_resources_verbs_and_operations() {
 #[test]
 fn center_rbac_grants_nothing_when_omitted_null_or_empty() {
     for yaml in ["name: member", "rbac: null", "rbac: {}", "rbac: {allow: []}"] {
-        let center: crate::config::CenterClientConfig = yaml_serde::from_str(yaml).unwrap();
+        let center: crate::config::CenterClientConfig = edgion_resources::yaml::from_str(yaml).unwrap();
         let policy = CenterPolicy::for_center(center.rbac.as_ref());
         let access = snapshot(&Role::Restricted(Arc::new(policy))).unwrap();
         assert!(access.resources.iter().all(|row| row.verbs.is_empty()), "{yaml}");
@@ -63,7 +63,7 @@ fn center_rbac_grants_nothing_when_omitted_null_or_empty() {
 
 #[test]
 fn center_explicit_grants_are_the_entire_policy() {
-    let center: crate::config::CenterClientConfig = yaml_serde::from_str(
+    let center: crate::config::CenterClientConfig = edgion_resources::yaml::from_str(
         r#"
 rbac:
   allow:

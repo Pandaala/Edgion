@@ -12,8 +12,8 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 use super::common::{
-    expected_resource_version, map_writer_error, parse_kind, parse_resource, parse_resource_and_update_version,
-    unknown_field_warnings, validate_gateway_api_raw, validate_http_route_transforms, validate_resource,
+    expected_resource_version, map_writer_error, parse_kind, parse_resource_and_update_version, unknown_field_warnings,
+    validate_gateway_api_raw, validate_http_route_transforms, validate_resource,
 };
 use super::types::*;
 
@@ -108,7 +108,7 @@ fn admit_namespace(
     content: String,
     namespace: &str,
 ) -> Result<String, StatusCode> {
-    let mut document: serde_json::Value = parse_resource(&content)?;
+    let mut document = edgion_resources::yaml::document(&content).map_err(|_| StatusCode::BAD_REQUEST)?;
     if kind == edgion_resources::ResourceKind::Secret {
         super::secret_view::validate_write(&document)?;
     }

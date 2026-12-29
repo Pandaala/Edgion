@@ -40,7 +40,10 @@ No cluster-resource namespace or reference default is introduced.
 ## Evidence and limits
 
 - `edgion-controller/src/api/namespaced_handlers.rs`: create/update admission.
-- `edgion-controller/src/api/cluster_handlers.rs`: cluster name guard, unchanged.
+- `edgion-controller/src/api/cluster_handlers.rs`: cluster updates require a
+  valid document even when `If-Match` supplies the precondition. Duplicate
+  projected keys must not turn a name mismatch into an omitted name. See
+  `update_cluster_if_match_cannot_bypass_document_checks`.
 - `edgion-controller/src/conf_mgr/conf_center/common.rs`: immutable identity merge.
 - Existing `update_identity_tests` retain explicit identity and stale-version cases.
 - `namespace_admission_tests` covers JSON/YAML create/read/update persistence,

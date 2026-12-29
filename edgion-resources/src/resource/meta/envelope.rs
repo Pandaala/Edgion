@@ -22,19 +22,33 @@ pub struct ResourceMetadata {
 /// Extract `kind`, `namespace`, and `name` from YAML or JSON content without
 /// requiring a specific type.
 ///
-/// Tries YAML first, then falls back to JSON. Returns `None` if neither parses
+/// Parse both formats through the same duplicate-key checks. Returns `None` on error
 /// or if the document has no `metadata` key. The value need not be a mapping;
 /// this extraction is not typed resource validation. Individual fields inside the
 /// returned `ResourceMetadata` may still be `None` when absent.
 pub fn extract_resource_metadata(content: &str) -> Option<ResourceMetadata> {
-    let value: yaml_serde::Value = match yaml_serde::from_str(content) {
-        Ok(v) => v,
-        Err(_) => serde_json::from_str(content).ok()?,
+    let value;
+    // A non-JSON key in an unrelated extension must not hide a resource
+    // before the typed loader can apply its unknown-field policy.
+    #[derive(serde::Deserialize)]
+    struct Header {
+        #[serde(default)]
+        kind: serde_json::Value,
+        metadata: serde_json::Value,
+    }
+    let header;
+    let (kind, metadata) = match crate::yaml::document(content) {
+        Ok(document) => {
+            value = document;
+            (value.get("kind"), value.get("metadata")?)
+        }
+        Err(serde_saphyr::Error::Unexpected { .. } | serde_saphyr::Error::SerdeInvalidType { .. }) => {
+            header = crate::yaml::from_str::<Header>(content).ok()?;
+            (Some(&header.kind), &header.metadata)
+        }
+        Err(_) => return None,
     };
-
-    let kind = value.get("kind").and_then(|v| v.as_str()).map(|s| s.to_string());
-
-    let metadata = value.get("metadata")?;
+    let kind = kind.and_then(|v| v.as_str()).map(str::to_owned);
 
     let namespace = metadata
         .get("namespace")

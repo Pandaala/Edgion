@@ -2,7 +2,6 @@ use anyhow::{Context, Result};
 use edgion_resources::gateway_api_support::{canonical_sources, SourceState, GROUP, SOURCES};
 use edgion_resources::ResourceKind;
 use jsonschema::Validator;
-use serde::Deserialize;
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
 use std::fs;
@@ -178,8 +177,8 @@ impl SchemaValidator {
     /// Load a single CRD file
     fn load_single_crd(path: &Path, validators: &mut HashMap<ResourceKind, Validator>) -> Result<()> {
         let content = fs::read_to_string(path).with_context(|| format!("Failed to read CRD file: {:?}", path))?;
-        let crd: JsonValue =
-            yaml_serde::from_str(&content).with_context(|| format!("Failed to parse CRD YAML: {:?}", path))?;
+        let crd: JsonValue = edgion_resources::yaml::from_str(&content)
+            .with_context(|| format!("Failed to parse CRD YAML: {:?}", path))?;
         Self::try_register_crd(&crd, path, validators);
         Ok(())
     }
@@ -256,9 +255,9 @@ impl SchemaValidator {
             } else {
                 fs::read_to_string(&path).with_context(|| format!("Failed to read Gateway API CRD bundle: {path:?}"))?
             };
-            for doc in yaml_serde::Deserializer::from_str(&content) {
-                let crd =
-                    JsonValue::deserialize(doc).with_context(|| format!("Invalid Gateway API CRD in {path:?}"))?;
+            for crd in edgion_resources::yaml::from_multiple::<JsonValue>(&content)
+                .with_context(|| format!("Invalid Gateway API CRD in {path:?}"))?
+            {
                 Self::register_gateway_crd(&crd, profile, &mut validators)?;
             }
         }

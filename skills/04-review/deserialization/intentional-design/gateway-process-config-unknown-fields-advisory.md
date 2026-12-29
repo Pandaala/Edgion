@@ -30,8 +30,18 @@ misplaced root `geoip` block therefore left `GatewayConfig.geoip` at its empty
 default while the process started without any diagnostic.
 
 D0005 resolved that silent no-op by wrapping the production YAML deserializer
-with `serde_ignored` and retaining the existing
-`singleton_map_recursive` adapter. The loaded result carries sorted, deduplicated
+with `serde_ignored`. The current loader places the shared strict scalar
+adapter outside `serde_ignored` and the configured `serde-saphyr` deserializer.
+`OutputMap` reads `StringOutput` as a single-key mapping so the diagnostic
+retains the variant segment such as `localFile`. The native enum path would
+lose that segment. Untagged quoted or block strings cannot implicitly set
+boolean or numeric fields. Parser errors use a fixed message with a location when available.
+
+Comment-only server, gateway, logging, metrics and log sink sections use the
+same field defaults as an empty mapping. An explicit null is invalid.
+`edgion_resources::yaml::settings` uses `Spanned` to distinguish these cases.
+Only synthetic span bookkeeping is removed from diagnostic paths. Use `{}`
+for other empty mappings, including nested log output variants. The loaded result carries sorted, deduplicated
 paths to `EdgionGatewayCli::run`, which emits ERROR logs immediately after binary-owned
 logging is initialized. At most 32 paths are retained; a separate ERROR log reports
 that additional findings were omitted.
@@ -71,6 +81,9 @@ diagnostic cap. Repository-level verification is recorded in the closing report
 for D0005 rather than treated as permanently current evidence here.
 
 Re-evaluate this decision if:
+
+- updating serde-saphyr or serde_ignored changes synthetic paths, empty scalar
+  spans or enum handling. Recheck the shipped file and nested typo paths.
 
 - unknown fields should become fatal startup errors for the whole process file;
 - a Serde flatten, internally/adjacently tagged enum, or untagged object enum is

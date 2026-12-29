@@ -3,8 +3,8 @@
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use serde_json::Value;
 use std::time::Instant;
-use yaml_serde::Value;
 
 pub struct HeaderCertAuthTestSuite;
 
@@ -21,11 +21,9 @@ const K8S_MOUNTED_CERT_PATH: &str = "/usr/local/edgion/edgion-tests/certs/mtls/v
 const REPO_CERT_PATH: &str = "edgion-tests/certs/mtls/valid-client.crt";
 
 fn read_secret_data_field(yaml: &str, key: &str) -> Option<String> {
-    let value: Value = yaml_serde::from_str(yaml).ok()?;
-    let data = value.get("data")?.as_mapping()?;
-    data.get(Value::String(key.to_string()))?
-        .as_str()
-        .map(|s| s.to_string())
+    let value: Value = edgion_resources::yaml::from_str(yaml).ok()?;
+    let data = value.get("data")?.as_object()?;
+    data.get(key)?.as_str().map(|s| s.to_string())
 }
 
 fn load_runtime_secret_yaml() -> Option<String> {

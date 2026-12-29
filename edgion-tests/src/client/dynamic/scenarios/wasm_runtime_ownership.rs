@@ -183,8 +183,8 @@ mod tests {
                 include_str!("../../../../k8s/conf/EdgionPlugins/Wasm/DynamicTest/updates/EdgionPlugins_wasm_runtime_a.yaml"),
             ),
         ] {
-            let secret: Secret = yaml_serde::from_str(seed).unwrap();
-            let update: Value = yaml_serde::from_str(update).unwrap();
+            let secret: Secret = edgion_resources::yaml::from_str(seed).unwrap();
+            let update: Value = edgion_resources::yaml::from_str(update).unwrap();
             let namespace = update["metadata"]["namespace"].as_str().unwrap();
             assert_eq!(secret.metadata.namespace.as_deref(), Some(namespace));
             let entry = update["spec"]["requestPlugins"].as_array().unwrap().iter()

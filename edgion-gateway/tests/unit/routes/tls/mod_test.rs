@@ -216,7 +216,7 @@ fn stage_acl_list(name: &str, cidr: &str) {
 }
 fn stage1_entry() -> StreamPluginEntry {
     stage_acl_list("stage1-blocked", "127.0.0.0/8");
-    yaml_serde::from_str("type: IpRestriction\nconfig:\n  denyRefs: [{name: stage1-blocked}]\n").unwrap()
+    edgion_resources::yaml::from_str("type: IpRestriction\nconfig:\n  denyRefs: [{name: stage1-blocked}]\n").unwrap()
 }
 fn stage2_entry(deny: bool) -> TlsRoutePluginEntry {
     let (name, cidr) = if deny {
@@ -225,7 +225,7 @@ fn stage2_entry(deny: bool) -> TlsRoutePluginEntry {
         ("stage2-miss", "192.0.2.0/24")
     };
     stage_acl_list(name, cidr);
-    yaml_serde::from_str(&format!(
+    edgion_resources::yaml::from_str(&format!(
         "type: IpRestriction\nconfig:\n  ipSource: DirectPeerIp\n  denyRefs: [{{name: {name}}}]\n"
     ))
     .unwrap()
@@ -277,7 +277,7 @@ async fn tls_route_logs_unavailable_deny_list_only_on_degraded_allow() {
     }))
     .unwrap();
     let unavailable: TlsRoutePluginEntry =
-        yaml_serde::from_str("type: IpRestriction\nconfig:\n  denyRefs: [{name: absent-deny}]\n").unwrap();
+        edgion_resources::yaml::from_str("type: IpRestriction\nconfig:\n  denyRefs: [{name: absent-deny}]\n").unwrap();
     for denied in [false, true] {
         resource.spec.tls_route_plugins = Some(vec![unavailable.clone(), stage2_entry(denied)]);
         let view = compile_stage_view(&resource, "tls-route", None);
@@ -297,7 +297,7 @@ async fn tls_route_logs_unavailable_deny_list_only_on_degraded_allow() {
 
 #[tokio::test]
 async fn tls_route_stage_contract_survives_generations_and_scope_policy() {
-    let mut resource: EdgionStreamPlugins = yaml_serde::from_str(
+    let mut resource: EdgionStreamPlugins = edgion_resources::yaml::from_str(
         "apiVersion: edgion.io/v1\nkind: EdgionStreamPlugins\nmetadata: {name: policy, namespace: tls-stage-contract}\nspec: {}\n",
     ).unwrap();
     assert_dispatch(Some(&compile_stage_view(&resource, "stream", None)), true, None).await;
@@ -405,7 +405,7 @@ impl TlsRoutePlugin for SpyDenyTlsRoutePlugin {
 }
 
 fn compiled_spy_tls_route_resource(observed: Arc<Mutex<Option<ObservedTlsRouteContext>>>) -> CompiledStreamPlugins {
-    let mut spec: EdgionStreamPlugins = yaml_serde::from_str(
+    let mut spec: EdgionStreamPlugins = edgion_resources::yaml::from_str(
         "apiVersion: edgion.io/v1\nkind: EdgionStreamPlugins\nmetadata: {name: identity-spy, namespace: default}\nspec: {}\n",
     )
     .unwrap();

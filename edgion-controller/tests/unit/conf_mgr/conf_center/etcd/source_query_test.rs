@@ -192,7 +192,7 @@ async fn source_query_real_pages_counts_keys_and_invalid_documents() {
         .get_source_one("ConfigMap", Some("ns"), "item-00")
         .await
         .unwrap();
-    let expected = query::SourcePrecondition::from_value(&yaml_serde::from_str(&current).unwrap()).unwrap();
+    let expected = query::SourcePrecondition::from_value(&edgion_resources::yaml::from_str(&current).unwrap()).unwrap();
     let (first_write, second_write) = tokio::join!(
         storage.update_one_if_source(
             "ConfigMap",

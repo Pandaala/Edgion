@@ -74,7 +74,7 @@ async fn service_start_error_returns_while_lifecycle_is_pending() {
 }
 
 fn security(yaml: &str) -> ConfSyncSecurityConfig {
-    yaml_serde::from_str(yaml).unwrap()
+    edgion_resources::yaml::from_str(yaml).unwrap()
 }
 
 fn prepare_without_rotation(config: &ConfSyncSecurityConfig) -> Result<ConfSyncTransport> {

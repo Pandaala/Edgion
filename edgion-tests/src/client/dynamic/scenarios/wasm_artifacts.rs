@@ -21,7 +21,8 @@ const GUEST: &[u8] = include_bytes!("../../../../wasm/artifacts/header_demo.wasm
 async fn apply(ctx: &ScenarioCtx, kind: &str, name: &str, spec: Value) -> Result<()> {
     let resource = json!({"apiVersion":"edgion.io/v1","kind":kind,"metadata":{"name":name,"namespace":NS},"spec":spec});
     let client = crate::dynamic::apply::build_client(&ctx.controller_url)?;
-    crate::dynamic::apply::apply_yaml_documents(&client, &ctx.scenario_dir(), &yaml_serde::to_string(&resource)?).await
+    crate::dynamic::apply::apply_yaml_documents(&client, &ctx.scenario_dir(), &serde_saphyr::to_string(&resource)?)
+        .await
 }
 async fn plugin(ctx: &ScenarioCtx, names: &[&str], open: bool) -> Result<()> {
     let refs: Vec<_> = names.iter().map(|n| json!({"name":n})).collect();
@@ -180,7 +181,7 @@ async fn private_url(ctx: &ScenarioCtx, ip: std::net::IpAddr) -> Result<()> {
                     data["probe"] = json!(base64::engine::general_purpose::STANDARD
                         .encode(format!("https://{addr}/signed-path/module?witness")));
                 }
-                yaml_serde::to_string(
+                serde_saphyr::to_string(
                     &json!({"apiVersion":"v1","kind":"Secret","metadata":{"name":SECRET,"namespace":NS},"data":data}),
                 )
             };

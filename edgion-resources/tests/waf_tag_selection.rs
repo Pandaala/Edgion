@@ -126,7 +126,7 @@ fn raw_magic(generation: &CompiledGeneration) -> bool {
 
 fn set_selection(config: &mut WafConfig, profile_name: &str, yaml: &str) {
     let profiles = &mut config.resolved_policy.as_mut().unwrap().profiles;
-    profiles.get_mut(profile_name).unwrap().rule_selection = yaml_serde::from_str(yaml).unwrap();
+    profiles.get_mut(profile_name).unwrap().rule_selection = edgion_resources::yaml::from_str(yaml).unwrap();
 }
 
 #[test]
@@ -166,7 +166,7 @@ fn local_inventory_checks_the_supported_pair_by_contents() {
         serde_json::from_value(profile::bundle_resource("renamed-tuning", &tuning)).unwrap(),
         serde_json::from_value(profile::bundle_resource("renamed-core", &package.core)).unwrap(),
     ];
-    let selection = yaml_serde::from_str("include: {tag: attack-sqli}").unwrap();
+    let selection = edgion_resources::yaml::from_str("include: {tag: attack-sqli}").unwrap();
     let report = WafConfig::inspect_local_bundles(&resources, &selection, WafTagQuery::Selected, 0).unwrap();
     assert_eq!(report.failure, Some("missing_crs_infrastructure"));
     assert_eq!(report.missing_required_rule_id, Some(900990));
@@ -327,5 +327,25 @@ fn language_examples_have_exact_digest_bound_omissions_and_retained_attack_cover
                 assert!(after.outcome.evaluated_units() <= before.outcome.evaluated_units());
             }
         }
+    }
+}
+
+#[test]
+fn yaml_selection_numbers_preserve_types_without_coercion() {
+    use edgion_waf::seclang::WafRuleSelection;
+
+    assert!(edgion_resources::yaml::from_str::<WafRuleSelection>("include: {ruleId: 1}").is_ok());
+    for value in ["'1'", "1_000", "true", "null", "1.0"] {
+        for field in ["ruleId", "phase"] {
+            assert!(
+                edgion_resources::yaml::from_str::<WafRuleSelection>(&format!("include: {{{field}: {value}}}"))
+                    .is_err(),
+                "{field}: {value}"
+            );
+        }
+        assert!(edgion_resources::yaml::from_str::<WafRuleSelection>(&format!(
+            "include: {{ruleIdRange: {{start: {value}, end: 2}}}}"
+        ))
+        .is_err());
     }
 }
