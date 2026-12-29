@@ -109,10 +109,21 @@ wait_gateway_serving() {
     }
 }
 
+# Some container runtimes expose a billion possible descriptors. Limit only
+# lsof's own descriptor scan, never the processes whose sockets we verify.
+inspect_sockets() (
+    local limit
+    limit=$(ulimit -Sn)
+    if [[ "$limit" == unlimited || "$limit" -gt 65536 ]]; then
+        ulimit -Sn 65536 || return 1
+    fi
+    exec lsof "$@"
+)
+
 start_test_server() {
     local ports="${TEST_SERVER_PORT}${1:+,$1}" port
     for port in "$TEST_SERVER_PORT" "$@"; do
-        if lsof -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
+        if inspect_sockets -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
             echo "ERROR: test_server port $port already in use" >&2
             return 1
         fi
@@ -1001,7 +1012,7 @@ EOF
     launch_gateway --bind-ip ::1
     wait_gateway_serving
     wait_url "$url" "$GW_PID" "$initial"
-    lsof -nP -a -p "$GW_PID" -i4TCP:"$LISTENER_PORT" -sTCP:LISTEN -Fn | grep -Fx "n*:$LISTENER_PORT"
+    inspect_sockets -nP -a -p "$GW_PID" -i4TCP:"$LISTENER_PORT" -sTCP:LISTEN -Fn | grep -Fx "n*:$LISTENER_PORT"
     assert_healthy_serving "$healthy_url"
 
     # Disabled policy permits removal without a restart.

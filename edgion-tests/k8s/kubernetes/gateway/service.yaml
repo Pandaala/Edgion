@@ -803,6 +803,10 @@ spec:
     port: 32005
     targetPort: 32005
     protocol: TCP
+  - name: p32006
+    port: 32006
+    targetPort: 32006
+    protocol: TCP
   - name: p32009
     port: 32009
     targetPort: 32009

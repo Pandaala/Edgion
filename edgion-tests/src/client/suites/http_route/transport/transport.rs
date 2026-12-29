@@ -53,11 +53,11 @@
 //! Adding a row "to be safe" would silently skip the suite wherever that
 //! capability is unavailable.
 //!
-//! # Local-stack only
+//! # Backend and recorder placement
 //!
-//! The two raw backends (ports 30030 / 30031) are wired into the local launch
-//! scripts only, not into `edgion-tests/k8s/**`. See
-//! `tasks/todo/transport-coverage-observability-gaps.md`.
+//! Local and Kubernetes runs use raw backends on 30030 and 30031. The
+//! Kubernetes Services select the same single sequence server for both
+//! backends and the recorder so their connection and event IDs agree.
 
 use crate::framework::{env_host_or, TestCase, TestContext, TestFuture, TestResult, TestSuite};
 use crate::transport::{
@@ -674,7 +674,23 @@ enum BodyPlan {
     ChunkedWithTrailers {
         chunks: Vec<Vec<u8>>,
         trailers: Vec<(String, String)>,
+        partial_upload: Option<Arc<TransportProbe>>,
     },
+}
+
+// A streamed rejection must interrupt an actual upload. Sending the trailers
+// immediately can reject the request before the upstream reads its first byte.
+async fn before_trailers(partial_upload: Option<&TransportProbe>) -> Result<(), String> {
+    if let Some(probe) = partial_upload {
+        probe
+            .wait_for(
+                "partial upstream upload before trailers",
+                Duration::from_secs(5),
+                |event| event.tagged(probe.trace_id()) && event.is(KIND_REQ_DATA) && event.len.unwrap_or(0) > 0,
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -799,13 +815,18 @@ async fn drive_h1(
                 }
             }
         }
-        BodyPlan::ChunkedWithTrailers { chunks, trailers } => {
+        BodyPlan::ChunkedWithTrailers {
+            chunks,
+            trailers,
+            partial_upload,
+        } => {
             for chunk in chunks {
                 if let Err(e) = conn.write_chunk(chunk).await {
                     outcome.errors.push(format!("chunk write: {e}"));
                     break;
                 }
             }
+            before_trailers(partial_upload.as_deref()).await?;
             let refs: Vec<(&str, &str)> = trailers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             if let Err(e) = conn.finish_chunked_with_trailers(&refs).await {
                 outcome.errors.push(format!("trailer write: {e}"));
@@ -890,7 +911,11 @@ async fn drive_h2(
                 }
             }
         }
-        BodyPlan::ChunkedWithTrailers { chunks, trailers } => {
+        BodyPlan::ChunkedWithTrailers {
+            chunks,
+            trailers,
+            partial_upload,
+        } => {
             for chunk in chunks {
                 send.reserve_capacity(chunk.len());
                 if let Err(e) = send.send_data(Bytes::from(chunk.clone()), false) {
@@ -898,6 +923,7 @@ async fn drive_h2(
                     break;
                 }
             }
+            before_trailers(partial_upload.as_deref()).await?;
             let mut map = http::HeaderMap::new();
             for (name, value) in trailers {
                 if let (Ok(n), Ok(v)) = (
@@ -2344,6 +2370,7 @@ async fn shape_client_sends_trailers(
         BodyPlan::ChunkedWithTrailers {
             chunks: chunks_of(2, 24, b't'),
             trailers: vec![("x-client-trailer".to_string(), "present".to_string())],
+            partial_upload: combo.streamed.then(|| Arc::clone(&probe)),
         },
         Duration::from_secs(10),
     )

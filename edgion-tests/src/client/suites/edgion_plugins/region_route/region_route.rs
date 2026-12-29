@@ -19,7 +19,7 @@
 //
 // Test strategy:
 //   Backend endpoints 127.0.0.1:30001 (virginia) and 127.0.0.1:30002 (ohio) are
-//   loopback addresses, so Pingora rejects connections to them with 502.
+//   loopback addresses. Only the nonlocal failover probe requires explicit policy rejection.
 //   Correct routing behaviour is verified through the access log (plugin_log field).
 //
 // Tests that expect 200 use routes that pass through to the normal backend (test-http:30001).
@@ -27,6 +27,7 @@
 
 use crate::access_log_client::AccessLogEntry;
 use crate::framework::{TestCase, TestContext, TestResult, TestSuite};
+use crate::port_config::{PortConfig, PortKind};
 use edgion_gateway::plugins::http::region_route::log_consts as log_t;
 use std::time::Instant;
 
@@ -982,6 +983,18 @@ impl RegionRouteTestSuite {
                 Box::pin(async move {
                     let start = Instant::now();
                     let trace_id = format!("rr-mr-ftnl-{}", uuid::Uuid::new_v4());
+                    // The shared Kubernetes plugin listener allows loopback. Use the same
+                    // deny-loopback listener as DynamicExternalUpstream for this probe only.
+                    let ctx = if std::env::var("EDGION_TEST_K8S_MODE").as_deref() == Ok("true") {
+                        match PortConfig::load().and_then(|ports| {
+                            ports.require_port("EdgionPlugins/DynamicExternalUpstream", PortKind::Http)
+                        }) {
+                            Ok(port) => ctx.with_http_port(port),
+                            Err(error) => return TestResult::failed(start.elapsed(), error),
+                        }
+                    } else {
+                        ctx
+                    };
                     let url = format!("{}/echo", ctx.edgion_plugins_url());
                     match ctx
                         .http_client

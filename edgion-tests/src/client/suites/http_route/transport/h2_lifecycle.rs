@@ -16,6 +16,7 @@ const UPLOAD_LEN: usize = 1024 * 1024;
 const UPLOAD_WINDOW: usize = 65_535;
 const HOST: &str = "transport-h2.example.com";
 const WAIT: Duration = Duration::from_secs(5);
+const STALL_BOUND: Duration = Duration::from_secs(18);
 
 pub(super) fn test_cases() -> Vec<TestCase> {
     let mut cases = Vec::new();
@@ -212,10 +213,16 @@ async fn stall_once(
             event.tagged(trace) && event.is(KIND_RESP_DONE) && event.len == Some(RESPONSE_LEN)
         })
         .await?;
+    // Response delivery can precede the 10s writer probe. Observe CANCEL
+    // within the original end-to-end bound, including time already spent.
+    let remaining = STALL_BOUND.saturating_sub(started.elapsed());
     let reset = probe
-        .wait_for_trace(trace, "gateway upload cancellation after response EOS", WAIT, |event| {
-            event.tagged(trace) && event.is(KIND_PEER_RESET) && event.code.as_deref() == Some("CANCEL")
-        })
+        .wait_for_trace(
+            trace,
+            "gateway upload cancellation after response EOS",
+            remaining,
+            |event| event.tagged(trace) && event.is(KIND_PEER_RESET) && event.code.as_deref() == Some("CANCEL"),
+        )
         .await?;
     let snapshot = probe.snapshot_of(trace).await?;
     one_attempt(&snapshot, trace)?;
@@ -231,7 +238,7 @@ async fn stall_once(
     }
     // The unconfigured writer's EOS probe is 10s. This bound excludes the
     // ordinary 60s timeout and includes both downstream delivery and cleanup.
-    if started.elapsed() > Duration::from_secs(18) {
+    if started.elapsed() > STALL_BOUND {
         return Err(format!(
             "EOS stall did not exit in the 18s test bound: {:?}",
             started.elapsed()

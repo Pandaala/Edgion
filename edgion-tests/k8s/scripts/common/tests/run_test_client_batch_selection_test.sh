@@ -248,6 +248,15 @@ source "${TEST_TMP_DIR}/explicit-target.sh"
 # the main runner's resource-wide mode without changing client arguments.
 export FAKE_SINGLE_ARGS="${TEST_TMP_DIR}/single-args"
 unset EDGION_INTEGRATION_EXPLICIT_TARGET
+# A focused query or cache run must not depend on a second suite selecting
+# all replicas for its origin counters.
+for suite in Dsl ResponseCache; do
+  printf 'EdgionPlugins|%s\n' "$suite" > "${SUITES_FILE}"
+  "${COMMON_DIR}/run_test_client_batch.sh" "${SUITES_FILE}" > /dev/null
+  grep -Fq 'export EDGION_TEST_BACKEND_ENDPOINT_IPS="10.0.0.1,10.0.0.2"' "${INNER_SCRIPT}"
+  "${COMMON_DIR}/run_test_client.sh" -r EdgionPlugins -i "$suite" > /dev/null
+  grep -Fq 'EDGION_TEST_BACKEND_ENDPOINT_IPS=10.0.0.1,10.0.0.2' "$FAKE_SINGLE_ARGS"
+done
 "${COMMON_DIR}/run_test_client.sh" -r TLSRoute -i Basic > /dev/null
 grep -Fq 'EDGION_INTEGRATION_EXPLICIT_TARGET=1' "$FAKE_SINGLE_ARGS"
 export EDGION_INTEGRATION_EXPLICIT_TARGET=0

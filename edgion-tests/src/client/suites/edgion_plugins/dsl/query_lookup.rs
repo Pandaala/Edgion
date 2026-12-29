@@ -304,11 +304,52 @@ async fn publish(
     Ok(id)
 }
 
+// The testing API accepts UTF-8 strings only. Inject the invalid byte directly
+// into the same Redis fixture that backs the Gateway's redis-test LinkSys.
+fn binary_redis_fixture(local_host: &str, k8s: bool) -> Result<(String, u16, String)> {
+    let (host, port, auth) = if k8s {
+        let link: Value = edgion_resources::yaml::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/k8s/conf/EdgionPlugins/Dsl/00_LinkSys_default_redis-test.yaml"
+        )))
+        .map_err(|_| anyhow!("Invalid Kubernetes Redis fixture"))?;
+        let endpoint = link["spec"]["config"]["endpoints"][0]
+            .as_str()
+            .and_then(|url| reqwest::Url::parse(url).ok())
+            .filter(|url| url.scheme() == "redis")
+            .context("Invalid Kubernetes Redis endpoint")?;
+        (
+            endpoint.host_str().context("Missing Redis Service host")?.to_owned(),
+            endpoint.port().context("Missing Redis Service port")?,
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/k8s/conf/EdgionPlugins/Dsl/00_Secret_default_redis-test-auth.yaml"
+            )),
+        )
+    } else {
+        (
+            local_host.to_owned(),
+            16379,
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/integration/conf/LinkSys/Redis/00_Secret_default_redis-test-auth.yaml"
+            )),
+        )
+    };
+    let secret: Value = edgion_resources::yaml::from_str(auth).map_err(|_| anyhow!("Invalid Redis test Secret"))?;
+    let password = secret["stringData"]["password"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .context("Missing Redis test password")?;
+    Ok((host, port, password.to_owned()))
+}
+
 async fn binary_mapping(ctx: &TestContext, key: &str) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(3), async {
-        let mut stream = tokio::net::TcpStream::connect((ctx.target_host.as_str(), 16379)).await?;
+        let (host, port, password) = binary_redis_fixture(&ctx.target_host, redis_namespace() == "edgion-default")?;
+        let mut stream = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
         for parts in [
-            vec![b"AUTH".as_slice(), b"edgion-test-pwd".as_slice()],
+            vec![b"AUTH".as_slice(), password.as_bytes()],
             vec![
                 b"SET".as_slice(),
                 key.as_bytes(),
@@ -1137,6 +1178,79 @@ impl TestSuite for QueryLookupPhase {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn query_lookup_binary_mapping_uses_the_selected_redis_fixture() {
+        let (host, port, _) = super::binary_redis_fixture("local.example.com", false).unwrap();
+        assert_eq!((host.as_str(), port), ("local.example.com", 16379));
+        let (host, port, _) = super::binary_redis_fixture("gateway.example.com", true).unwrap();
+        assert_eq!(host, "dragonfly-redis-master.dragonfly-system.svc.cluster.local");
+        assert_eq!(port, 6379);
+    }
+
+    #[test]
+    fn query_lookup_static_kubernetes_fixtures_preserve_the_local_contract() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for name in [
+            "40_Secret_dsl-query-publisher.yaml",
+            "41_Secret_dsl-query-executor.yaml",
+            "42_EdgionPlugins_dsl-query-publisher.yaml",
+            "43_EdgionPlugins_dsl-query-executor.yaml",
+            "44_HTTPRoute_dsl-query-publisher.yaml",
+            "45_HTTPRoute_dsl-query-executor.yaml",
+        ] {
+            let read = |tree: &str| -> serde_json::Value {
+                let path = root.join(tree).join("conf/EdgionPlugins/Dsl").join(name);
+                edgion_resources::yaml::from_str(&std::fs::read_to_string(path).unwrap())
+                    .unwrap_or_else(|_| panic!("Invalid {tree} query fixture: {name}"))
+            };
+            let mut expected = read("integration");
+            match expected["kind"].as_str().unwrap() {
+                "EdgionPlugins" => {
+                    for plugin in expected["spec"]["requestPlugins"].as_array_mut().unwrap() {
+                        if let Some(namespace) = plugin.pointer_mut("/config/linkSysRefs/0/namespace") {
+                            *namespace = "edgion-default".into();
+                        }
+                        if plugin["type"] == "ResponseCache" {
+                            plugin["config"]["vary"] = serde_json::json!([{"type":"header","name":"accept-encoding"}]);
+                        }
+                    }
+                }
+                "HTTPRoute" => expected["spec"]["rules"][0]["backendRefs"][0]["namespace"] = "edgion-test".into(),
+                "Secret" => {}
+                _ => panic!("Unexpected query fixture kind"),
+            }
+            assert!(read("k8s") == expected, "Kubernetes query fixture diverged: {name}");
+        }
+    }
+
+    #[test]
+    fn query_lookup_kubernetes_generations_cover_compression_vary() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("k8s/conf/EdgionPlugins/Dsl/QueryLookup/DynamicTest");
+        for phase in [
+            "initial",
+            "updates/invalid",
+            "updates/recovered",
+            "updates/missing-provider",
+        ] {
+            let source = std::fs::read_to_string(root.join(phase).join("11_EdgionPlugins_executor.yaml")).unwrap();
+            let plugins: edgion_resources::EdgionPlugins = edgion_resources::yaml::from_str(&source).unwrap();
+            assert_eq!(
+                plugins.validate_plugins().is_empty(),
+                phase != "updates/invalid",
+                "{phase}"
+            );
+            assert!(
+                plugins.spec.request_plugins.as_ref().unwrap().iter().any(|entry| {
+                    matches!(&entry.plugin, edgion_resources::EdgionPlugin::ResponseCache(config)
+                    if config.vary.iter().any(|source| matches!(source,
+                        edgion_resources::common::KeyGet::Header { name } if name == "accept-encoding")))
+                }),
+                "missing compression variation in {phase}"
+            );
+        }
+    }
+
     #[test]
     fn redis_observation_diagnostics_use_only_fixed_operation_and_failure_categories() {
         for (operation, label) in [

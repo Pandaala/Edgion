@@ -68,7 +68,10 @@
         "type": "ResponseCache",
         "config": {
           "maxTtl": "60s",
-          "graphqlQueries": true
+          "graphqlQueries": true,
+          "vary": [
+            { "type": "header", "name": "accept-encoding" }
+          ]
         }
       }
     ]

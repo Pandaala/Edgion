@@ -8,6 +8,10 @@ spec:
   - name: edgion-plugins-gateway
     namespace: edgion-test
     sectionName: http
+  # The nonlocal failover probe needs explicit loopback rejection.
+  - name: deu-gateway
+    namespace: edgion-test
+    sectionName: http
   hostnames:
   - region-route-myregion.example.com
   rules:

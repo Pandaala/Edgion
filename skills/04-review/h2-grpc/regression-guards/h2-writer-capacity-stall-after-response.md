@@ -33,6 +33,15 @@ recorder must show an open upload, a complete 64-byte response, then Gateway
 `CANCEL`, all within an 18-second bound. A second stalled upload must complete
 on the same upstream connection without an additional connection accept.
 
+In `kubernetes-integration-baseline-failures` a recorder showed response EOS
+at 34 ms with the upload window exhausted. A generic five-second observation
+could fail before the ten-second writer probe ran. Later checks observed
+different connection IDs. Wait for CANCEL within the remaining
+part of the same 18-second budget. Keep the exact byte, ordering, socket and
+accept-count assertions. A timeout alone does not establish a lost reset or
+explain the later socket selection. Both stall and stall-reuse combinations
+passed over both downstream protocols in the focused Linux arm64 release run.
+
 The `/lifecycle` HTTPRoute explicitly disables `backendRequest`, so the fork's
 10-second EOS stall probe (`UPSTREAM_STALL_PROBE_INTERVAL`), rather than a
 route write timeout, supplies the bound. In the same unconfigured case the

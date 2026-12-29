@@ -112,9 +112,103 @@ The standard runner also passed Guardrail 12/12 after preparing the updated
 fixtures (`gr-xvped0-after`) and in the unfiltered run (`gr-xvped0-full`).
 AiBackendPolicyIntegration passed separately (`gr-xvped0-policy`). Its
 unfiltered run timed out on an Admin PUT and reported cleanup failures during
-a Controller leadership change. This leaves [policy recovery](../../../../tasks/todo/kubernetes-integration-baseline-failures.md)
-open. Recheck both suites when listener identities, scenario hosts, backend
+a Controller leadership change. The later `inv120126-full` run passed the AI
+scenario. A 503 while the Controller reinitializes does not establish a
+listener fault. Check lease continuity, Admin writes and removal of temporary
+resources separately. Recheck both suites when listener identities, scenario hosts, backend
 names or timeout budgets change.
+
+### Dynamic fixtures and isolated metrics
+
+The missing registrations in `kubernetes-suite-inventory-gaps` left three
+dynamic scenarios and one isolated script out of the Kubernetes run.
+`AuthClaimHeadersDynamic` shares the JWT directory with `JwtClaimHeadersDynamic`
+but needs its own signing Secret, route and plugin generations. The two
+scenarios check different claims. `OidcSessionExpiry` uses the existing
+SessionExpiry fixtures. The client checks route absence during cleanup
+before the helper restores the initial resources.
+
+`DownstreamEcdhCurves` needs both SNI names on Gateway Service port 32006,
+the generated edge certificate and the selector-backed test-http Service.
+Use the served EdgionTls v1 API and retain the malformed curve update, the
+last valid policy, established connection probes and final restoration.
+The isolated `metrics_lifetime` Job needs the HTTPRoute/MetricsLifetime
+directory in its image. The canonical script owns its own short-TTL Gateway,
+so the shared Gateway keeps its normal metric policy.
+
+On 2026-12-29 the parity validator and its regression test passed. With
+three test-server replicas on Linux arm64 kind, all three targeted dynamic
+scenarios passed. Controller and Gateway Pod UIDs stayed fixed with zero
+restarts. Readback confirmed the initial claim destinations and P-256
+with no EdgionTls overrides. The dedicated Job reported PASS and its
+namespace was removed. This verifies the four additions in isolation.
+Recheck when fixture paths, TLS policy generations, listener exposure or
+isolated image packaging changes.
+
+### Executable fixtures in the client and isolated images
+
+`kubernetes-integration-baseline-failures` exposed several ways a registered
+suite could never reach its assertion. Recheck these boundaries when changing
+the test images, listeners, or fixture publication.
+
+- The Basic host `nil-ready.example.com` needs its own route and a selector
+  Service. Kubernetes supplies readiness. See the [discovery guard](../../backends/regression-guards/endpoint-slice-ready-condition-semantics.md)
+  for the separate missing-condition proof.
+- The static test client has no checkout at its build-time manifest path.
+  Embed the TCP GeoRestriction chain collections, render the prepared peer
+  in the Pod, and apply the same collection during cleanup. Keep the exact
+  match, miss, and consumer restoration checks.
+- The ForwardAuth retry Service needs two Ready endpoints. Only the live Pod
+  starts the auth listener on 30040. The other Pod serves health on 30001.
+  A missing host returned 404 for all six probes. RegionRoute's nonlocal
+  failover needs the deny-loopback listener: connection refusal on the
+  permissive shared listener does not prove policy rejection.
+- DSL's static publisher and executor require both Secrets, plugins and
+  HTTPRoutes. A successful Redis observation alone did not prevent a 404
+  instead of 401. Direct binary writes must use the same Redis endpoint and
+  test credentials as the selected LinkSys. The observation API accepts text.
+  At `825d7b191`, the observation URL contained `default_redis-test` but the
+  Kubernetes LinkSys belonged to `edgion-default`. The existing
+  `redis_namespace()` selects that namespace for the first delete. The
+  historical registration error did not require adding a delay.
+  Keep the [compression variation](../../http-body/regression-guards/bounded-response-cache-capture.md#dynamic-origin-counts-across-replicas)
+  on every query executor generation.
+- In Transport's streamed trailer cases, the origin must first record request
+  data for the same trace. Sending trailers immediately could close the upstream
+  after headers alone. Preserve the 400, partial body, single attempt and no
+  forwarded trailers or clean EOF assertions. The separate [H2 stall proof](../../h2-grpc/regression-guards/h2-writer-capacity-stall-after-response.md)
+  observes cancellation within the original request budget.
+- For `plugin_policy`, FileWatcher primes `Kind_namespace_name.yaml` and
+  `Kind__name.yaml`. Copying source filenames left zero startup Gateways.
+  Stage resource identities from the actual YAML before starting Controller.
+  [Listener creation](../../listeners/intentional-design/gateway-recreation-requires-restart.md)
+  cannot be established by a successful subsequent route apply.
+- For `proxy_protocol_policy_lifecycle`, the inherited soft descriptor limit
+  was 1,073,741,816. The socket inspection alone took over two minutes and the
+  Job exceeded 480 seconds. Limiting only the inspection subprocess to 65,536
+  returned the same wildcard socket immediately. Both isolated Jobs reproduced
+  independently and in the unfiltered run, then passed together after repair.
+
+On Linux arm64 with three test-server replicas, focused release runs passed
+Basic, TCP GeoRestriction, ForwardAuth, RegionRoute, DynamicExternalUpstream,
+Dsl, Transport (157 executed and 12 explicit unsupported combinations),
+AiBackendPolicyIntegration, BackendTLS, FrontendValidation, mtls_failclose
+and BothAbsentParentRef. The same topology passed DslQueryLookupDynamic,
+ConditionRefsDynamic, DelegationParentRefGatewayCollisionGrpc,
+SharedHttpPolicyAdmission, ExtProcTlsPolicyRecovery and
+HttpRouteNamedParameterPrecedence. The primary and secondary proxy lists were
+restored and no capacity aliases remained.
+
+The subsequent unfiltered three-replica Linux arm64 release run
+(`invrel120126-full`, `--full-test`) passed all 276 executed suites. The five
+existing TLSRoute termination skips remained explicit. All 78 manifest
+scenarios, the separate AI policy scenario, 12 isolated scenarios and four
+final gates passed, including the staged cleanup and CacheResidue validator.
+Controller and Gateway Pod UIDs and restart counts were unchanged. The earlier
+debug run reproduced a lease renewal timeout and a 503 during staged cleanup.
+The release result does not establish that lease loss cannot recur under load.
+Recheck admin deadlines, lease continuity and fixture restoration together if
+those failures return. Preserve the original test budgets and assertions.
 
 ## Resolution references
 

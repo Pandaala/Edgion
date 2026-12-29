@@ -4,6 +4,9 @@ ProxyRewriteHostDynamic	EdgionPlugins/ProxyRewrite/DynamicTest	initial	edgionplu
 ResponseCacheDynamic	EdgionPlugins/ResponseCache/DynamicTest	initial	edgionplugins.edgion.io	edgionplugins	edgion-default	response-cache-dynamic
 SharedHttpPolicyAdmission	Gateway/SharedHttpPolicyAdmission/DynamicTest	bootstrap	gateways.gateway.networking.k8s.io	gateway	edgion-test	shared-policy-a
 JwtClaimHeadersDynamic	EdgionPlugins/JwtAuth/DynamicTest	initial	edgionplugins.edgion.io	edgionplugins	edgion-default	jwt-claim-headers
+AuthClaimHeadersDynamic	EdgionPlugins/JwtAuth/DynamicTest	initial	edgionplugins.edgion.io	edgionplugins	edgion-default	auth-claim-headers
+OidcSessionExpiry	EdgionPlugins/OpenidConnect/SessionExpiry/DynamicTest	initial	edgionplugins.edgion.io	edgionplugins	edgion-default	oidc-session-expiry
+DownstreamEcdhCurves	Gateway/DownstreamEcdhCurves/DynamicTest	initial	edgiongatewayclassconfigs.edgion.io	edgiongatewayconfig	-	downstream-ecdh-curves
 CorsValidation	EdgionPlugins/Cors/DynamicTest	initial	httproutes.gateway.networking.k8s.io	httproute	edgion-default	cors-validation-dynamic
 DslTerminateDynamic	EdgionPlugins/DslTerminateDynamic/DynamicTest	initial	edgionplugins.edgion.io	edgionplugins	edgion-default	dsl-terminate-dynamic
 ExtProcTlsPolicyRecovery	EdgionPlugins/ExtProc/DynamicTest	initial	edgionplugins.edgion.io	edgionplugins	edgion-default	ext-proc-external-tls

@@ -193,5 +193,9 @@ mod tests {
         );
         assert!(fixture.contains("name: auth-claim-headers"));
         assert!(fixture.contains("key: ZGVmYXVsdC1raWQ="));
+        let kubernetes = include_str!(
+            "../../../../k8s/conf/EdgionPlugins/JwtAuth/DynamicTest/initial/01_Secret_auth-claim-headers.yaml"
+        );
+        assert!(fixture == kubernetes, "JWT signing fixtures must match across runners");
     }
 }

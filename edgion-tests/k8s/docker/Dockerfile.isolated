@@ -30,6 +30,7 @@ RUN apt-get update \
         openssl \
         procps \
         python3 \
+        python3-yaml \
         sed \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 edgion-test \
@@ -62,9 +63,11 @@ RUN --mount=type=bind,source=edgion-tests/integration/scripts,target=/tmp/script
     && cp -R /tmp/scripts /workspace/edgion-tests/integration/scripts
 
 RUN --mount=type=bind,source=edgion-tests/integration/conf/base,target=/tmp/conf-base \
+    --mount=type=bind,source=edgion-tests/integration/conf/HTTPRoute/MetricsLifetime,target=/tmp/conf-metrics-lifetime \
     --mount=type=bind,source=edgion-tests/integration/conf/PluginPolicy,target=/tmp/conf-plugin-policy \
     --mount=type=bind,source=edgion-tests/integration/conf/ports.json,target=/tmp/conf-ports.json \
-    mkdir -p /workspace/edgion-tests/integration/conf \
+    mkdir -p /workspace/edgion-tests/integration/conf/HTTPRoute \
+    && cp -R /tmp/conf-metrics-lifetime /workspace/edgion-tests/integration/conf/HTTPRoute/MetricsLifetime \
     && cp -R /tmp/conf-base /workspace/edgion-tests/integration/conf/base \
     && cp -R /tmp/conf-plugin-policy /workspace/edgion-tests/integration/conf/PluginPolicy \
     && cp /tmp/conf-ports.json /workspace/edgion-tests/integration/conf/ports.json

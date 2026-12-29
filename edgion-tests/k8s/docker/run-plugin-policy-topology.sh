@@ -51,7 +51,6 @@ for binary in edgion-controller edgion-gateway test_server test_client; do
   }
 done
 cp -R "${workspace}/config/crd/." "${config_dir}/crd/"
-cp "${workspace}/edgion-tests/integration/conf/PluginPolicy/DynamicTest/initial/"*.yaml "${config_dir}/"
 
 # The canonical fixture uses this Secret for its preloaded TLS listeners.
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
@@ -59,15 +58,28 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
   -addext 'subjectAltName=DNS:pp-a.example.com,DNS:pp-b.example.com,IP:127.0.0.1' \
   -keyout "${EDGION_WORK_DIR}/certs/server.key" \
   -out "${EDGION_WORK_DIR}/certs/server.crt" >"${log_dir}/certificate.log" 2>&1
-python3 - "${EDGION_WORK_DIR}" <<'PY'
+python3 - "${EDGION_WORK_DIR}" "${workspace}/edgion-tests/integration/conf/PluginPolicy/DynamicTest/initial" <<'PY'
 import base64
 import pathlib
 import sys
+import yaml
 
 root = pathlib.Path(sys.argv[1])
+# FileWatcher primes only Kind_namespace_name files. Preserve the original
+# bytes, but give every resource its actual identity before listeners bind.
+for fixture in sorted(pathlib.Path(sys.argv[2]).glob("*.yaml")):
+    source = fixture.read_bytes()
+    document = yaml.safe_load(source)
+    meta = document["metadata"]
+    filename = f'{document["kind"]}_{meta.get("namespace", "")}_{meta["name"]}.yaml'
+    if "/" in filename:
+        raise ValueError(f"Invalid resource identity in {fixture.name}")
+    with (root / "config" / filename).open("xb") as target:
+        target.write(source)
+
 cert = base64.b64encode((root / "certs/server.crt").read_bytes()).decode("ascii")
 key = base64.b64encode((root / "certs/server.key").read_bytes()).decode("ascii")
-(root / "config/Secret_edge-tls.yaml").write_text(
+(root / "config/Secret_edgion-test_edge-tls.yaml").write_text(
     "apiVersion: v1\nkind: Secret\nmetadata:\n  name: edge-tls\n  namespace: edgion-test\n"
     f"type: kubernetes.io/tls\ndata:\n  tls.crt: {cert}\n  tls.key: {key}\n",
     encoding="utf-8",

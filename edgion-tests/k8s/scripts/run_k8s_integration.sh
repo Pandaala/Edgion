@@ -2339,6 +2339,7 @@ run_all_isolated_scenarios() {
   # suite-parity: isolated unknown_config_fields
   # suite-parity: isolated proxy_protocol_policy_lifecycle
   # suite-parity: isolated udp_process_shutdown
+  # suite-parity: isolated metrics_lifetime
   # suite-parity: isolated oidc_egress
   printf '%s\n' \
     'Isolated|controller_auth' \
@@ -2349,6 +2350,7 @@ run_all_isolated_scenarios() {
     'Isolated|unknown_config_fields' \
     'Isolated|proxy_protocol_policy_lifecycle' \
     'Isolated|udp_process_shutdown' \
+    'Isolated|metrics_lifetime' \
     'Isolated|oidc_egress' > "${jobs_expected}"
 
   run_isolated_helper_group jobs "${jobs_expected}" \
@@ -2365,6 +2367,7 @@ run_all_isolated_scenarios() {
     --job unknown_config_fields \
     --job proxy_protocol_policy_lifecycle \
     --job udp_process_shutdown \
+    --job metrics_lifetime \
     --job oidc_egress \
     || isolated_harness_failed=true
 

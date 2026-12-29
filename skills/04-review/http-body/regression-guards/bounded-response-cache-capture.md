@@ -256,3 +256,17 @@ profile's `vary` list also restored hits and let ResponseCacheDynamic complete.
 Keep this field represented even on the public GET profile. Check
 `kubernetes_cache_profiles_cover_the_compression_vary_header` when changing
 fixtures. Preserve the final transport Vary check in `prepare_publication`.
+
+The same constraint applies to the Kubernetes DSL query-ID executor
+(`kubernetes-integration-baseline-failures`). After the missing static routes
+were added, both the full query and the rewritten ID request reached origin
+with status 200. Declare the header on the static executor and the initial,
+invalid, missing-provider and recovered dynamic fixtures so a policy change
+cannot accidentally change the cache profile. Keep the zero-upstream hit
+assertion and the aggregate origin count. Both the single and batch launchers
+must supply all backend IPs even if Dsl or ResponseCache is the only suite
+selected. A Service URL can observe a different replica on each call. The
+focused Dsl run still failed its count after cache hits were restored until
+the launcher supplied all three IPs. The batch selection regression failed
+before the fix and passed afterward. Recheck with `query_lookup_` tests
+and both live suites when changing shared compression or the cache key.

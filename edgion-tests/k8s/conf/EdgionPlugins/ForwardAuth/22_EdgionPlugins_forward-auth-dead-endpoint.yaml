@@ -1,0 +1,118 @@
+# A selector gives the auth client two ready destinations on port 30040,
+# independent of the shared test-server replica count.
+apiVersion: v1
+kind: Service
+metadata:
+  name: auth-svc-dead
+  namespace: edgion-default
+spec:
+  selector:
+    app: forward-auth-retry
+  ports:
+    - name: http
+      port: 30040
+      targetPort: 30040
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forward-auth-retry-live
+  namespace: edgion-default
+  labels:
+    edgion.io/test-server-image: "true"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: forward-auth-retry
+      role: live
+  template:
+    metadata:
+      labels:
+        app: forward-auth-retry
+        role: live
+        edgion.io/test-server-image: "true"
+    spec:
+      containers:
+        - name: test-server
+          image: docker.io/pandaala/edgion-test-server:v0.1.1
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/test_server"]
+          args: ["--auth-port=30040"]
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 30040
+            periodSeconds: 2
+---
+# Keep this Pod ready on its HTTP server while leaving the auth port closed.
+# The first connect failure must retry on the live Pod and eject only this one.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forward-auth-retry-dead
+  namespace: edgion-default
+  labels:
+    edgion.io/test-server-image: "true"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: forward-auth-retry
+      role: dead
+  template:
+    metadata:
+      labels:
+        app: forward-auth-retry
+        role: dead
+        edgion.io/test-server-image: "true"
+    spec:
+      containers:
+        - name: test-server
+          image: docker.io/pandaala/edgion-test-server:v0.1.1
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/test_server"]
+          args: ["--http-ports=30001"]
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 30001
+            periodSeconds: 2
+---
+apiVersion: edgion.io/v1
+kind: EdgionPlugins
+metadata:
+  name: forward-auth-dead-endpoint
+  namespace: edgion-default
+spec:
+  requestPlugins:
+    - enable: true
+      type: ForwardAuth
+      config:
+        target:
+          name: auth-svc-dead
+          namespace: edgion-default
+          port: 30040
+        timeoutMs: 1000
+        retry:
+          maxRetries: 1
+          retryDelayMs: 10
+          retryOnTimeout: true
+          retryOnConnectError: true
+        healthCheck:
+          passive:
+            unhealthyThreshold: 1
+            ejectionTime: 60s
+        request:
+          path:
+            template: "/verify"
+          method:
+            template: "GET"
+          headers:
+            forwardAll: true
+        decision:
+          upstreamHeaders:
+            - X-User-ID
+          clientHeaders:
+            - WWW-Authenticate

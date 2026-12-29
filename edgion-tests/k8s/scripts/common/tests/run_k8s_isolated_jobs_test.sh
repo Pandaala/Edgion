@@ -80,7 +80,7 @@ case "$command_name" in
     ;;
   logs)
     case "$mode" in
-      success|cleanup_fail) echo '@@ISOLATED_CONTAINER_RESULT controller_auth PASS 0' ;;
+      success|cleanup_fail) echo "@@ISOLATED_CONTAINER_RESULT ${FAKE_SCENARIO:-controller_auth} PASS 0" ;;
       script_failure) echo '@@ISOLATED_CONTAINER_RESULT controller_auth FAIL 7' ;;
       missing) echo 'canonical script exited without a result marker' ;;
       duplicate)
@@ -110,19 +110,21 @@ chmod +x "$FAKE_KUBECTL"
 
 run_case() {
   local mode="$1" expected_rc="$2" expected_result="$3" expected_summary="$4"
+  local scenario="${5:-controller_auth}" manifest="${6:-$MANIFEST}"
   local case_dir="${TEST_ROOT}/${mode}"
   mkdir -p "$case_dir"
   : > "$MUTATIONS"
   set +e
   FAKE_MODE="$mode" \
+  FAKE_SCENARIO="$scenario" \
   FAKE_STATE_DIR="$case_dir" \
   FAKE_MUTATIONS="$MUTATIONS" \
   KUBECTL_BIN="$FAKE_KUBECTL" \
     "$HELPER" \
       --image edgion-isolated:test \
-      --manifest "$MANIFEST" \
+      --manifest "$manifest" \
       --job-template "$JOB_TEMPLATE" \
-      --job controller_auth \
+      --job "$scenario" \
       --artifacts-dir "${case_dir}/artifacts" \
       --timeout-seconds 1 \
       --deadline-grace-seconds 0 \
@@ -134,6 +136,13 @@ run_case() {
   grep -qx "$expected_summary" "${case_dir}/output.log"
   grep -q '^delete namespace edgion-isolated-' "$MUTATIONS"
 }
+
+run_case success 0 \
+  '@@ISOLATED_RESULT metrics_lifetime PASS 0' \
+  '@@ISOLATED_SUMMARY total=1 failed=0 infrastructure_failed=0' \
+  metrics_lifetime "${SCRIPT_DIR}/../k8s_isolated_jobs.tsv"
+grep -Fq '"edgion-tests/integration/scripts/integration/test_metrics_lifetime.sh"' \
+  "${TEST_ROOT}/success/artifacts/metrics_lifetime.job.yaml"
 
 run_case success 0 \
   '@@ISOLATED_RESULT controller_auth PASS 0' \

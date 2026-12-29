@@ -28,6 +28,13 @@ Admin endpoint. It does not infer secondary recovery from trusted traffic.
 Controller-owned currentStatus is excluded and absent enable is normalized to
 its true schema default; all other spec content must equal the initial fixture.
 
+For `kubernetes-integration-baseline-failures`, the Kubernetes primary and
+updated secondary still trusted only loopback. With the same forwarded header,
+the plugin echoed the client Pod IP while the global route accepted
+`203.0.113.77`. Use the Kubernetes RealIp fixture's private networks in those
+two trusted phases. Keep the initial secondary, trust withdrawal, deletion
+and spec readback distinct. Revisit this if the test Pod network changes.
+
 The owner returns both the original failure and restoration errors. A failed
 restoration after otherwise successful transitions is still a failed scenario.
 An unavailable reset prerequisite suppresses only its dependent business check;
@@ -93,8 +100,10 @@ CRD's `metadata.name`. This failed with the old command and passed with the
 corrected resource. An isolated kind API server reproduced the discovery
 error and retained the seeded TLS policy before the fix. Afterward the reset
 removed the policy, preserved `spec.server.enableCompression`, tolerated a
-second reset and recreated a deleted owner. This covered Kubernetes writes
-and fixture readback only. Recheck the [full scenario](../../../../edgion-tests/k8s/conf/EdgionPlugins/ExtProc/DynamicTest/)
+second reset and recreated a deleted owner. That check covered Kubernetes
+writes and fixture readback only. In the later three-replica Linux arm64
+release run, the targeted scenario passed its Gateway convergence and TLS
+phases. Readback showed no remaining `spec.outboundTls`. Recheck the [full scenario](../../../../edgion-tests/k8s/conf/EdgionPlugins/ExtProc/DynamicTest/)
 when the CRD identity or shared owner lifecycle changes.
 
 ## Topology and regression evidence

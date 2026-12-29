@@ -363,27 +363,33 @@ async fn wait_for_esp_accepted(ctx: &TestContext, want_status: &str) -> Result<S
     Err(format!("Accepted never reached '{want_status}'; last: {last}"))
 }
 
-/// Load one explicit suite-owned collection; consumer application stays separate.
-async fn apply_chain_list(ctx: &TestContext, relative_fixture: &str) -> Result<(), String> {
-    let root = if k8s_mode() { "k8s" } else { "integration" };
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(root)
-        .join("conf/TCPRoute/GeoRestriction")
-        .join(relative_fixture);
-    let yaml = tokio::fs::read_to_string(path)
-        .await
-        .map_err(|error| error.to_string())?;
-    let yaml = if k8s_mode() {
-        crate::suites::k8s_peer_identity::render_geo_template(&yaml)?
-    } else {
-        yaml
+// The client image does not contain the build host's source tree. Embed the
+// same collection for verification and cleanup, then render the live peer.
+macro_rules! chain_list {
+    ($root:literal, $name:literal) => {
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/",
+            $root,
+            "/conf/TCPRoute/GeoRestriction/00_EdgionConfigData_geo-stream-",
+            $name,
+            ".yaml"
+        ))
     };
-    ctx.apply_yaml(&yaml).await
+}
+
+async fn apply_chain_list(ctx: &TestContext, fixture: &str) -> Result<(), String> {
+    if k8s_mode() {
+        ctx.apply_yaml(&crate::suites::k8s_peer_identity::render_geo_template(fixture)?)
+            .await
+    } else {
+        ctx.apply_yaml(fixture).await
+    }
 }
 
 /// Restore both original inputs, even if one attempt fails or times out.
-async fn cleanup_chain_resources(ctx: &TestContext, relative_fixture: &str) -> Result<(), String> {
-    let list = tokio::time::timeout(Duration::from_secs(12), apply_chain_list(ctx, relative_fixture))
+async fn cleanup_chain_resources(ctx: &TestContext, fixture: &str) -> Result<(), String> {
+    let list = tokio::time::timeout(Duration::from_secs(12), apply_chain_list(ctx, fixture))
         .await
         .unwrap_or_else(|_| Err("chain list cleanup timed out after 12s".into()));
     let consumer = tokio::time::timeout(Duration::from_secs(12), restore_geo_fixture(ctx))
@@ -698,12 +704,11 @@ impl TcpGeoRestrictionTestSuite {
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
-                    let config = if k8s_mode() {
-                        CHAIN_IP_DENY_THEN_GEO_K8S
+                    let (config, fixture) = if k8s_mode() {
+                        (CHAIN_IP_DENY_THEN_GEO_K8S, chain_list!("k8s", "chain-deny"))
                     } else {
-                        CHAIN_IP_DENY_THEN_GEO
+                        (CHAIN_IP_DENY_THEN_GEO, chain_list!("integration", "chain-deny"))
                     };
-                    let fixture = "00_EdgionConfigData_geo-stream-chain-deny.yaml";
                     let check = tokio::time::timeout(Duration::from_secs(30), async {
                         apply_chain_list(&ctx, fixture).await?;
                         apply_esp(&ctx, config).await?;
@@ -739,15 +744,10 @@ impl TcpGeoRestrictionTestSuite {
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
-                    let config = if k8s_mode() {
-                        CHAIN_ALLOW_K8S
+                    let (config, fixture) = if k8s_mode() {
+                        (CHAIN_ALLOW_K8S, chain_list!("k8s", "chain-deny-other"))
                     } else {
-                        CHAIN_IP_DENY_THEN_GEO
-                    };
-                    let fixture = if k8s_mode() {
-                        "00_EdgionConfigData_geo-stream-chain-deny-other.yaml"
-                    } else {
-                        "00_EdgionConfigData_geo-stream-chain-deny.yaml"
+                        (CHAIN_IP_DENY_THEN_GEO, chain_list!("integration", "chain-deny"))
                     };
                     let check = tokio::time::timeout(Duration::from_secs(30), async {
                         apply_chain_list(&ctx, fixture).await?;
@@ -785,12 +785,11 @@ impl TcpGeoRestrictionTestSuite {
             |ctx: TestContext| {
                 Box::pin(async move {
                     let start = Instant::now();
-                    let config = if k8s_mode() {
-                        GCIR_ONLY_K8S_ALLOW
+                    let (config, fixture) = if k8s_mode() {
+                        (GCIR_ONLY_K8S_ALLOW, chain_list!("k8s", "loopback-allow"))
                     } else {
-                        GCIR_ONLY_LOOPBACK_ALLOW
+                        (GCIR_ONLY_LOOPBACK_ALLOW, chain_list!("integration", "loopback-allow"))
                     };
-                    let fixture = "00_EdgionConfigData_geo-stream-loopback-allow.yaml";
                     let check = tokio::time::timeout(Duration::from_secs(30), async {
                         apply_chain_list(&ctx, fixture).await?;
                         apply_esp(&ctx, config).await?;
@@ -1091,47 +1090,42 @@ mod tests {
 
     #[test]
     fn generated_gcir_chain_policies_have_exact_owning_lists_and_no_legacy_fields() {
-        for (root, raw, fixture, reference, field, group, cidr) in [
+        for (raw, fixture, reference, field, group, cidr) in [
             (
-                "integration",
                 CHAIN_IP_DENY_THEN_GEO,
-                "00_EdgionConfigData_geo-stream-chain-deny.yaml",
+                chain_list!("integration", "chain-deny"),
                 "geo-stream-chain-deny",
                 "denyRefs",
                 "deny-ru-source",
                 "127.0.0.5/32",
             ),
             (
-                "k8s",
                 CHAIN_IP_DENY_THEN_GEO_K8S,
-                "00_EdgionConfigData_geo-stream-chain-deny.yaml",
+                chain_list!("k8s", "chain-deny"),
                 "geo-stream-chain-deny",
                 "denyRefs",
                 "deny-k8s-source",
                 "192.168.0.0/16",
             ),
             (
-                "k8s",
                 CHAIN_ALLOW_K8S,
-                "00_EdgionConfigData_geo-stream-chain-deny-other.yaml",
+                chain_list!("k8s", "chain-deny-other"),
                 "geo-stream-chain-deny-other",
                 "denyRefs",
                 "deny-other-source",
                 "10.0.0.0/8",
             ),
             (
-                "integration",
                 GCIR_ONLY_LOOPBACK_ALLOW,
-                "00_EdgionConfigData_geo-stream-loopback-allow.yaml",
+                chain_list!("integration", "loopback-allow"),
                 "geo-stream-loopback-allow",
                 "allowRefs",
                 "loopback",
                 "127.0.0.0/8",
             ),
             (
-                "k8s",
                 GCIR_ONLY_K8S_ALLOW,
-                "00_EdgionConfigData_geo-stream-loopback-allow.yaml",
+                chain_list!("k8s", "loopback-allow"),
                 "geo-stream-loopback-allow",
                 "allowRefs",
                 "k8s-pod-network",
@@ -1160,12 +1154,7 @@ mod tests {
                 profile["defaultAction"],
                 if field == "allowRefs" { "deny" } else { "allow" }
             );
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join(root)
-                .join("conf/TCPRoute/GeoRestriction")
-                .join(fixture);
-            let resource: edgion_resources::EdgionConfigData =
-                edgion_resources::yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let resource: edgion_resources::EdgionConfigData = edgion_resources::yaml::from_str(fixture).unwrap();
             assert_eq!(resource.metadata.name.as_deref(), Some(reference));
             assert_eq!(resource.metadata.namespace.as_deref(), Some("edgion-test"));
             let value: serde_json::Value = serde_json::to_value(resource).unwrap();
